@@ -122,6 +122,7 @@ initial_extensions = [
     "cogs.voice.service_bridge",
     "cogs.metrics.events",
     "cogs.tickets.commands",
+    "cogs.dkp.commands",
 ]
 
 

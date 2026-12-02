@@ -178,6 +178,50 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.BOT_ADMIN,
         category="Tickets",
     ),
+    # DKP Commands - Everyone
+    BotCommand(
+        name="/dkp balance [member]",
+        description="Show your (or a member's) DKP points and rank.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp leaderboard",
+        description="Show the top DKP holders.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp history [member]",
+        description="Show recent DKP changes (others' history needs staff).",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    # DKP Commands - Moderator+
+    BotCommand(
+        name="/dkp award <member> <amount> <reason>",
+        description="Award DKP points to a member.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp subtract <member> <amount> <reason>",
+        description="Subtract DKP points from a member (not below zero).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp award-voice <channel> <amount> <reason>",
+        description="Award DKP to everyone in a voice channel (op attendance).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp undo <entry>",
+        description="Reverse a DKP entry; the original stays in history.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",

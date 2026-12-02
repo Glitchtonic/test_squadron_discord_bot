@@ -738,6 +738,53 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_route_sessions_expiry ON ticket_route_sessions(expires_at)"
     )
 
+    # -------------------------------------------------------------------------
+    # DKP (points) System
+    # -------------------------------------------------------------------------
+
+    # Current point balance per member per guild
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_balances (
+            guild_id    INTEGER NOT NULL,
+            user_id     INTEGER NOT NULL,
+            balance     INTEGER NOT NULL DEFAULT 0,
+            updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+            PRIMARY KEY (guild_id, user_id)
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_balances_leaderboard "
+        "ON dkp_balances(guild_id, balance DESC)"
+    )
+
+    # Append-only ledger of every point change (audit trail)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_transactions (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id       INTEGER NOT NULL,
+            user_id        INTEGER NOT NULL,
+            amount         INTEGER NOT NULL,
+            balance_after  INTEGER NOT NULL,
+            reason         TEXT    NOT NULL DEFAULT '',
+            actor_id       INTEGER NOT NULL,
+            reverses_id    INTEGER DEFAULT NULL REFERENCES dkp_transactions(id),
+            created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_transactions_member "
+        "ON dkp_transactions(guild_id, user_id, created_at DESC)"
+    )
+    # A transaction can be undone at most once
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_dkp_transactions_reverses "
+        "ON dkp_transactions(reverses_id) WHERE reverses_id IS NOT NULL"
+    )
+
     # Record that the canonical schema has been applied
     await db.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, strftime('%s','now'))"
