@@ -11,6 +11,7 @@ const Metrics = lazy(() => import('./pages/Metrics'));
 const SelectServer = lazy(() => import('./pages/SelectServer'));
 const DashboardBotSettings = lazy(() => import('./pages/DashboardBotSettings'));
 const Tickets = lazy(() => import('./pages/Tickets'));
+const Dkp = lazy(() => import('./pages/Dkp'));
 
 function PageFallback() {
   return (
@@ -158,6 +159,9 @@ function App() {
 
           {/* Voice */}
           <Route path="voice" element={<Voice />} />
+
+          {/* DKP & Ops — everyone sees their own points; staff+ see the rest */}
+          <Route path="dkp" element={<Dkp />} />
 
           {/* Tickets — discord_manager+ and needs guildId */}
           <Route
