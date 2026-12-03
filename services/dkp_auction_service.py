@@ -53,7 +53,7 @@ STATUS_CANCELLED = "cancelled"
 _AUCTION_COLUMNS = (
     "id, guild_id, pool_id, item_name, description, min_bid, increment, status, "
     "created_by, channel_id, message_id, created_at, ends_at, closed_at, "
-    "closed_by, winner_id, final_price, transaction_id"
+    "closed_by, winner_id, final_price, transaction_id, image_filename"
 )
 
 
@@ -83,6 +83,7 @@ class Auction:
     winner_id: int | None
     final_price: int | None
     transaction_id: int | None
+    image_filename: str | None = None
 
     @property
     def is_open(self) -> bool:
@@ -141,6 +142,7 @@ def _row_to_auction(row: tuple[Any, ...]) -> Auction:
         winner_id=None if row[15] is None else int(row[15]),
         final_price=None if row[16] is None else int(row[16]),
         transaction_id=None if row[17] is None else int(row[17]),
+        image_filename=None if row[18] is None else str(row[18]),
     )
 
 
@@ -250,6 +252,7 @@ async def create_auction(
     created_by: int,
     channel_id: int | None = None,
     pool_id: int = MAIN_POOL_ID,
+    image_filename: str | None = None,
     now: int | None = None,
 ) -> Auction:
     """List a new item for auction.
@@ -282,8 +285,9 @@ async def create_auction(
             """
             INSERT INTO dkp_auctions
                 (guild_id, pool_id, item_name, description, min_bid, increment,
-                 status, created_by, channel_id, created_at, ends_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+                 status, created_by, channel_id, created_at, ends_at,
+                 image_filename)
+            VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)
             """,
             (
                 guild_id,
@@ -296,6 +300,7 @@ async def create_auction(
                 channel_id,
                 started,
                 started + duration_seconds,
+                image_filename,
             ),
         )
         auction_id = int(cursor.lastrowid or 0)
@@ -622,3 +627,76 @@ async def get_due_auctions(now: int | None = None) -> list[Auction]:
         )
         rows = await cursor.fetchall()
     return [_row_to_auction(tuple(r)) for r in rows]
+
+
+@dataclass(slots=True, frozen=True)
+class MemberBid:
+    """A member's standing on one open auction they have bid on."""
+
+    auction: Auction
+    my_bid: int
+    high_bid: int
+    leading: bool
+
+
+async def get_member_bids(guild_id: int, user_id: int) -> list[MemberBid]:
+    """Open auctions the member has bid on, ending soonest first."""
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            f"""
+            SELECT {", ".join("a." + c.strip() for c in _AUCTION_COLUMNS.split(","))},
+                   (SELECT MAX(amount) FROM dkp_auction_bids
+                     WHERE auction_id = a.id AND user_id = ?)
+            FROM dkp_auctions a
+            WHERE a.guild_id = ? AND a.status = 'open'
+              AND EXISTS (SELECT 1 FROM dkp_auction_bids
+                          WHERE auction_id = a.id AND user_id = ?)
+            ORDER BY a.ends_at ASC
+            """,
+            (user_id, guild_id, user_id),
+        )
+        rows = await cursor.fetchall()
+        results: list[MemberBid] = []
+        for row in rows:
+            auction = _row_to_auction(tuple(row[:-1]))
+            high = await _high_bid(db, auction.id)
+            results.append(
+                MemberBid(
+                    auction=auction,
+                    my_bid=int(row[-1]),
+                    high_bid=high.amount if high else 0,
+                    leading=high is not None and high.user_id == user_id,
+                )
+            )
+    return results
+
+
+async def set_panel(guild_id: int, channel_id: int, message_id: int) -> None:
+    """Remember the guild's Auction House panel message (one per guild)."""
+    async with Database.get_connection() as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO dkp_auction_panels (guild_id, channel_id, message_id) "
+            "VALUES (?, ?, ?)",
+            (guild_id, channel_id, message_id),
+        )
+        await db.commit()
+
+
+async def get_panel(guild_id: int) -> tuple[int, int] | None:
+    """Return ``(channel_id, message_id)`` of the guild's panel, if any."""
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            "SELECT channel_id, message_id FROM dkp_auction_panels WHERE guild_id = ?",
+            (guild_id,),
+        )
+        row = await cursor.fetchone()
+    return (int(row[0]), int(row[1])) if row else None
+
+
+async def clear_panel(guild_id: int) -> None:
+    """Forget the guild's panel (e.g. its message was deleted)."""
+    async with Database.get_connection() as db:
+        await db.execute(
+            "DELETE FROM dkp_auction_panels WHERE guild_id = ?", (guild_id,)
+        )
+        await db.commit()

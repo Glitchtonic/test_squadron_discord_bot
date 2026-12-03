@@ -795,6 +795,7 @@ async def init_schema(db: aiosqlite.Connection) -> None:
             pool_id         INTEGER NOT NULL DEFAULT 0,
             item_name       TEXT    NOT NULL,
             description     TEXT    NOT NULL DEFAULT '',
+            image_filename  TEXT    DEFAULT NULL,
             min_bid         INTEGER NOT NULL,
             increment       INTEGER NOT NULL DEFAULT 1,
             status          TEXT    NOT NULL DEFAULT 'open',
@@ -833,6 +834,16 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_dkp_auction_bids_auction "
         "ON dkp_auction_bids(auction_id, amount DESC)"
+    )
+    # One Auction House panel message per guild (live list of open auctions)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_auction_panels (
+            guild_id    INTEGER PRIMARY KEY,
+            channel_id  INTEGER NOT NULL,
+            message_id  INTEGER NOT NULL
+        )
+        """
     )
 
     # Record that the canonical schema has been applied

@@ -243,14 +243,14 @@ ALL_COMMANDS = [
     ),
     BotCommand(
         name="/auction wallet",
-        description="Your DKP balance, what's held by bids you lead, and what's free.",
+        description="Your DKP, what your bids hold, and whether you're leading or outbid.",
         permission_level=PermissionLevel.USER,
         category="DKP",
     ),
     # DKP Auction House - Moderator+
     BotCommand(
-        name="/auction create <item> <min_bid> [duration] [increment]",
-        description="List an item from a mission or event for DKP bidding.",
+        name="/auction create <item> <min_bid> [duration] [increment] [image]",
+        description="List an item from a mission or event for DKP bidding (staff or auction hosts).",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
@@ -263,6 +263,18 @@ ALL_COMMANDS = [
     BotCommand(
         name="/auction cancel <auction>",
         description="Cancel an auction; nobody is charged.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction panel [channel]",
+        description="Post the live Auction House panel members browse and bid from.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction host-role <role>",
+        description="Add or remove a role (e.g. event coordinators) that can run auctions.",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
