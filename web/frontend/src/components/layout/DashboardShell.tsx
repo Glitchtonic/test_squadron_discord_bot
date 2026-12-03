@@ -59,6 +59,7 @@ export function DashboardShell({ user, onUserChange, onRefreshProfile }: Dashboa
       { to: '/metrics', label: 'Metrics', icon: '📈', visible: canViewMetrics },
       { to: '/users', label: 'Users', icon: '👥', visible: true },
       { to: '/voice', label: 'Voice', icon: '🔊', visible: true },
+      { to: '/dkp', label: 'DKP', icon: '🏆', visible: true },
       { to: '/tickets', label: 'Tickets', icon: '🎫', visible: userHasPermission('discord_manager') },
       { to: '/settings', label: 'Settings', icon: '⚙️', visible: userHasPermission('bot_admin') },
     ],

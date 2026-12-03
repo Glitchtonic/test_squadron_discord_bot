@@ -62,6 +62,7 @@ from core.request_id import RequestIDMiddleware
 from routes import (
     admin_users,
     auth,
+    dkp,
     errors,
     guilds,
     health,
@@ -168,6 +169,7 @@ app.include_router(voice.router, prefix="/api/voice", tags=["voice"])
 app.include_router(tickets.router, prefix="/api/tickets", tags=["tickets"])
 app.include_router(ticket_forms.router, prefix="/api/tickets", tags=["ticket_forms"])
 app.include_router(admin_users.router, prefix="/api/admin", tags=["admin"])
+app.include_router(dkp.router, prefix="/api/dkp", tags=["dkp"])
 app.include_router(health.router)
 app.include_router(errors.router)
 app.include_router(logs.router)

@@ -1425,3 +1425,186 @@ export const ticketsApi = {
     return response.data;
   },
 };
+
+// ---------------------------------------------------------------------------
+// DKP pools, rules and ops
+// ---------------------------------------------------------------------------
+
+export interface DkpRule {
+  key: string;
+  label: string;
+  active: boolean;
+  amount: number | null;
+  maximum: number | null;
+  description: string;
+  weekly: boolean;
+}
+
+export interface DkpJobStatus {
+  enabled: boolean;
+  last_run: number | null;
+  next_run: number | null;
+}
+
+export interface DkpPool {
+  id: number;
+  name: string;
+  description: string;
+  member_role_id: string | null;
+  officer_role_id: string | null;
+  active: boolean;
+  is_main: boolean;
+  game_name: string;
+  rules: DkpRule[];
+  jobs: Record<string, DkpJobStatus>;
+}
+
+export interface DkpLeaderboardEntry {
+  rank: number;
+  user_id: string;
+  name: string;
+  balance: number;
+}
+
+export interface DkpMyBalance {
+  pool_id: number;
+  pool_name: string;
+  balance: number;
+  rank: number | null;
+}
+
+export type OpStatus = 'live' | 'ended' | 'paid' | 'cancelled';
+
+export interface OpSummary {
+  id: number;
+  name: string;
+  status: OpStatus;
+  leader_id: string;
+  channel_ids: string[];
+  started_at: number;
+  ended_at: number | null;
+  pool_id: number;
+  pool_name: string;
+}
+
+export interface OpReportRow {
+  user_id: string;
+  name: string;
+  minutes: number;
+  attended: boolean;
+  ready_count: number;
+  trap_presses: number;
+  ignored: number;
+  in_game: boolean;
+  items: { label: string; amount: number }[];
+  total: number;
+}
+
+export interface OpCheckSummary {
+  id: number;
+  mode: 'normal' | 'trap' | 'roll';
+  amount: number;
+  require_in_game: boolean;
+  opened_at: number;
+  closes_at: number;
+  closed: boolean;
+  expected: number;
+  ready: number;
+  not_ready: number;
+}
+
+export interface OpDetail extends OpSummary {
+  leader_name: string;
+  rules: DkpRule[];
+  checks: OpCheckSummary[];
+  report: OpReportRow[];
+}
+
+export const dkpApi = {
+  getPools: async () => {
+    const response = await apiClient.get<{ success: boolean; items: DkpPool[] }>(
+      '/api/dkp/pools',
+    );
+    return response.data.items;
+  },
+  createPool: async (payload: {
+    name: string;
+    description?: string;
+    member_role_id?: string | null;
+    officer_role_id?: string | null;
+    copy_rules_from?: number;
+  }) => {
+    const response = await apiClient.post<{ success: boolean; pool: DkpPool }>(
+      '/api/dkp/pools',
+      payload,
+    );
+    return response.data.pool;
+  },
+  updatePool: async (poolId: number, payload: Record<string, unknown>) => {
+    const response = await apiClient.patch<{ success: boolean; pool: DkpPool }>(
+      `/api/dkp/pools/${poolId}`,
+      payload,
+    );
+    return response.data.pool;
+  },
+  changeRule: async (
+    poolId: number,
+    key: string,
+    change: { enabled?: boolean; amount?: number },
+  ) => {
+    const response = await apiClient.put<{ success: boolean; pool: DkpPool }>(
+      `/api/dkp/pools/${poolId}/rules/${key}`,
+      change,
+    );
+    return response.data.pool;
+  },
+  getLeaderboard: async (poolId: number, limit: number = 25) => {
+    const response = await apiClient.get<{ success: boolean; items: DkpLeaderboardEntry[] }>(
+      `/api/dkp/pools/${poolId}/leaderboard`,
+      { params: { limit } },
+    );
+    return response.data.items;
+  },
+  exportPool: async (poolId: number) => {
+    const response = await apiClient.get(`/api/dkp/pools/${poolId}/export`, {
+      responseType: 'blob',
+    });
+    const filename = extractFilename(response.headers['content-disposition'], 'dkp.csv');
+    triggerBlobDownload(response.data, filename);
+  },
+  getMine: async () => {
+    const response = await apiClient.get<{ success: boolean; items: DkpMyBalance[] }>(
+      '/api/dkp/me',
+    );
+    return response.data.items;
+  },
+  getOps: async (status?: OpStatus) => {
+    const response = await apiClient.get<{ success: boolean; items: OpSummary[] }>(
+      '/api/dkp/ops',
+      { params: status ? { status } : {} },
+    );
+    return response.data.items;
+  },
+  getOp: async (opId: number) => {
+    const response = await apiClient.get<{ success: boolean; op: OpDetail }>(
+      `/api/dkp/ops/${opId}`,
+    );
+    return response.data.op;
+  },
+  exportOp: async (opId: number) => {
+    const response = await apiClient.get(`/api/dkp/ops/${opId}/export`, {
+      responseType: 'blob',
+    });
+    const filename = extractFilename(response.headers['content-disposition'], `op-${opId}.csv`);
+    triggerBlobDownload(response.data, filename);
+  },
+  payout: async (opId: number, action: 'confirm' | 'cancel') => {
+    const response = await apiClient.post<{
+      success: boolean;
+      status: OpStatus;
+      entries: number;
+      total: number;
+    }>(`/api/dkp/ops/${opId}/payout`, { action });
+    return response.data;
+  },
+};
