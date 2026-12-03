@@ -9,6 +9,7 @@ import {
   type OpStatus,
   type OpSummary,
 } from '../api/endpoints';
+import RosterBoard from '../components/RosterBoard';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Button, Card, Spinner } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -443,6 +444,16 @@ function OpPanel({
             </span>
           ))}
         </div>
+      )}
+
+      {op.squads.length > 0 && (
+        <RosterBoard
+          opId={op.id}
+          squads={op.squads}
+          bench={op.bench ?? []}
+          editable={op.status === 'live'}
+          onChange={(squads, bench) => setOp({ ...op, squads, bench })}
+        />
       )}
 
       <div className="mt-3 overflow-x-auto">

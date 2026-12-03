@@ -317,6 +317,94 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.DISCORD_MANAGER,
         category="Ops",
     ),
+    # Squads
+    BotCommand(
+        name="/squad roster [op]",
+        description="Show the op's squads with Join, Leave and Manage roster buttons.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad templates",
+        description="List saved squad layouts.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad setup <squads or template> [op]",
+        description=(
+            "Give a live op squads or ships, e.g. "
+            '"Alpha:4, Bravo [Medic, Rifle x3], Charlie on Polaris:4".'
+        ),
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad assign <member> <squad> [role] [op]",
+        description="Put a member in a squad and role (moves them from any other).",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad remove <member> [op]",
+        description="Take a member out of their squad.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad autofill [role] [op]",
+        description="Put everyone in the op's voice channels into open squad spots.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad notify <message> [squad] [op]",
+        description="DM everyone in the op's squads, or one squad.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad dms <on|off>",
+        description="Turn squad DMs from the bot on or off for yourself.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad rename <squad> <name> [op]",
+        description="Rename a squad or ship.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad ship <squad> [ship] [op]",
+        description="Put a squad on a named ship, or take it off.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad channel <squad> [channel] [op]",
+        description="Tie a squad to a voice channel.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad move [op]",
+        description="Move everyone in voice to their squad's channel.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad template-save <name> <squads>",
+        description="Save a reusable squad layout.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad template-delete <name>",
+        description="Delete a saved squad layout.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="Ops",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",

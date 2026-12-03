@@ -33,7 +33,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from helpers.audit import log_admin_action
-from services import dkp_jobs, dkp_pools, dkp_service, ops_rules, ops_service
+from services import dkp_jobs, dkp_pools, dkp_service, op_squads, ops_rules, ops_service
 from services.dkp_pools import Pool
 from services.dkp_service import DkpError
 from services.ops_rules import MODIFIERS, OpsRules
@@ -473,14 +473,21 @@ async def op_detail(
                 ),
             }
         )
+    squads = await op_squads.list_squads(op.id)
     names = await _names(
-        internal_api, guild_id, [r.user_id for r in reports] + [op.leader_id]
+        internal_api,
+        guild_id,
+        [r.user_id for r in reports]
+        + [op.leader_id]
+        + [u for s in squads for u in s.members],
     )
     pool_names = await dkp_pools.pool_names(guild_id)
     payload = _op_payload(op, pool_names)
     payload["leader_name"] = names[op.leader_id]
     payload["rules"] = _rules_payload(op.rules)
     payload["checks"] = check_rows
+    payload["squads"] = _squads_payload(squads, names)
+    payload["bench"] = _bench_payload(squads, [r.user_id for r in reports], names)
     payload["report"] = [
         {
             "user_id": str(r.user_id),
@@ -497,6 +504,138 @@ async def op_detail(
         for r in reports
     ]
     return {"success": True, "op": payload}
+
+
+def _squads_payload(
+    squads: list[op_squads.Squad], names: dict[int, str]
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": s.id,
+            "name": s.name,
+            "slots": s.slots,
+            "kind": s.kind,
+            "ship": s.ship,
+            "seats": list(s.roles),
+            "channel_id": str(s.channel_id) if s.channel_id else None,
+            "members": [
+                {"user_id": str(u), "name": names[u], "seat": s.seats.get(u)}
+                for u in s.members
+            ],
+        }
+        for s in squads
+    ]
+
+
+def _bench_payload(
+    squads: list[op_squads.Squad], attendees: list[int], names: dict[int, str]
+) -> list[dict[str, Any]]:
+    """Attendees who aren't in any squad yet, for the roster board."""
+    placed = {u for s in squads for u in s.members}
+    return [
+        {"user_id": str(u), "name": names[u]}
+        for u in dict.fromkeys(attendees)
+        if u not in placed
+    ]
+
+
+class RosterMove(BaseModel):
+    """Where to put a member: a squad (and seat on a ship), or the bench."""
+
+    squad_id: int | None = None
+    seat: str | None = Field(default=None, max_length=24)
+
+
+class RosterAutofill(BaseModel):
+    """Auto-fill the bench, optionally only into one role."""
+
+    role: str | None = Field(default=None, max_length=24)
+
+
+@router.post("/ops/{op_id}/roster/autofill")
+async def autofill_bench(
+    op_id: int,
+    body: RosterAutofill,
+    current_user: UserProfile = Depends(require_staff()),
+    internal_api: InternalAPIClient = Depends(get_internal_api_client),
+) -> dict[str, Any]:
+    """Put everyone on the bench into the emptiest open squad spots."""
+    guild_id = ensure_active_guild(current_user)
+    op = await _get_op_or_404(guild_id, op_id)
+    if op.status != ops_service.STATUS_LIVE:
+        raise HTTPException(
+            status_code=400, detail="This op is over; its squads are locked"
+        )
+    reports = await ops_service.build_report(op, now=int(time.time()))
+    attendees = [r.user_id for r in reports]
+    plan = await op_squads.autofill(
+        op.id, attendees, int(current_user.user_id), role=body.role or None
+    )
+    if plan:
+        try:
+            await internal_api.refresh_op_roster(
+                guild_id, op.id, [u for u, _s, _r in plan]
+            )
+        except Exception as exc:  # the dashboard change stands even if Discord lags
+            logger.warning("Roster card refresh failed", extra={"error": str(exc)})
+    squads = await op_squads.list_squads(op.id)
+    names = await _names(
+        internal_api, guild_id, attendees + [u for s in squads for u in s.members]
+    )
+    return {
+        "success": True,
+        "placed": len(plan),
+        "squads": _squads_payload(squads, names),
+        "bench": _bench_payload(squads, attendees, names),
+    }
+
+
+@router.put("/ops/{op_id}/roster/{user_id}")
+async def move_member(
+    op_id: int,
+    user_id: int,
+    body: RosterMove,
+    current_user: UserProfile = Depends(require_staff()),
+    internal_api: InternalAPIClient = Depends(get_internal_api_client),
+) -> dict[str, Any]:
+    """Drag-and-drop target: move one member to a squad, a seat, or the bench.
+
+    Also re-renders the Discord roster card so both stay in sync.
+    """
+    guild_id = ensure_active_guild(current_user)
+    op = await _get_op_or_404(guild_id, op_id)
+    if op.status != ops_service.STATUS_LIVE:
+        raise HTTPException(
+            status_code=400, detail="This op is over; its squads are locked"
+        )
+    actor = int(current_user.user_id)
+    try:
+        if body.squad_id is None:
+            await op_squads.unassign(op.id, user_id)
+        else:
+            await op_squads.assign(
+                op.id, body.squad_id, [user_id], actor, role=body.seat or None
+            )
+    except op_squads.SquadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    notify = [user_id] if user_id != actor else []
+    try:
+        await internal_api.refresh_op_roster(guild_id, op.id, notify)
+    except Exception as exc:  # the dashboard change stands even if Discord lags
+        logger.warning("Roster card refresh failed", extra={"error": str(exc)})
+    squads = await op_squads.list_squads(op.id)
+    reports = await ops_service.build_report(op, now=int(time.time()))
+    attendees = [r.user_id for r in reports]
+    names = await _names(
+        internal_api,
+        guild_id,
+        attendees + [user_id] + [u for s in squads for u in s.members],
+    )
+    return {
+        "success": True,
+        "squads": _squads_payload(squads, names),
+        "bench": _bench_payload(squads, [*attendees, user_id], names),
+    }
 
 
 @router.get("/ops/{op_id}/export")

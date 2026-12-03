@@ -1513,8 +1513,29 @@ export interface OpCheckSummary {
   not_ready: number;
 }
 
+export interface OpBenchMember {
+  user_id: string;
+  name: string;
+}
+
+export interface OpSquad {
+  id: number;
+  name: string;
+  slots: number;
+  kind?: 'squad' | 'ship';
+  /** Ship this squad is on, e.g. "Polaris". */
+  ship?: string | null;
+  /** One entry per seat on a ship, e.g. ["Pilot", "Gunner", "Gunner"]; empty for squads. */
+  seats?: string[];
+  channel_id: string | null;
+  members: { user_id: string; name: string; seat?: string | null }[];
+}
+
 export interface OpDetail extends OpSummary {
   leader_name: string;
+  squads: OpSquad[];
+  /** Attendees not in any squad yet (the roster board's bench). */
+  bench?: OpBenchMember[];
   rules: DkpRule[];
   checks: OpCheckSummary[];
   report: OpReportRow[];
@@ -1597,6 +1618,25 @@ export const dkpApi = {
     });
     const filename = extractFilename(response.headers['content-disposition'], `op-${opId}.csv`);
     triggerBlobDownload(response.data, filename);
+  },
+  /** Move a member to a squad (and seat on a ship), or to the bench with squadId null. */
+  moveMember: async (opId: number, userId: string, squadId: number | null, seat?: string | null) => {
+    const response = await apiClient.put<{
+      success: boolean;
+      squads: OpSquad[];
+      bench: OpBenchMember[];
+    }>(`/api/dkp/ops/${opId}/roster/${userId}`, { squad_id: squadId, seat: seat ?? null });
+    return response.data;
+  },
+  /** Put everyone on the bench into open squad spots (optionally one role only). */
+  autofillRoster: async (opId: number, role?: string | null) => {
+    const response = await apiClient.post<{
+      success: boolean;
+      placed: number;
+      squads: OpSquad[];
+      bench: OpBenchMember[];
+    }>(`/api/dkp/ops/${opId}/roster/autofill`, { role: role ?? null });
+    return response.data;
   },
   payout: async (opId: number, action: 'confirm' | 'cancel') => {
     const response = await apiClient.post<{

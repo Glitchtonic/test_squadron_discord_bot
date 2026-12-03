@@ -850,7 +850,9 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     )
 
     # Each ledger entry belongs to one pool (0 = the guild's Main pool)
-    await _ensure_column(db, "dkp_transactions", "pool_id", "INTEGER NOT NULL DEFAULT 0")
+    await _ensure_column(
+        db, "dkp_transactions", "pool_id", "INTEGER NOT NULL DEFAULT 0"
+    )
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_dkp_transactions_pool_member "
         "ON dkp_transactions(guild_id, pool_id, user_id, created_at DESC)"
@@ -990,6 +992,68 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         )
         """
     )
+
+    # Squads: reusable templates, an op's squads, and who is in each
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_templates (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id     INTEGER NOT NULL,
+            name         TEXT    NOT NULL,
+            squads_json  TEXT    NOT NULL,
+            created_by   INTEGER NOT NULL,
+            created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+        )
+        """
+    )
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_op_templates_name "
+        "ON op_templates(guild_id, name COLLATE NOCASE)"
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_squads (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id       INTEGER NOT NULL REFERENCES ops(id),
+            name        TEXT    NOT NULL,
+            slots       INTEGER NOT NULL,
+            channel_id  INTEGER,
+            position    INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_op_squads_op ON op_squads(op_id)")
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_squad_members (
+            op_id        INTEGER NOT NULL REFERENCES ops(id),
+            squad_id     INTEGER NOT NULL REFERENCES op_squads(id),
+            user_id      INTEGER NOT NULL,
+            assigned_by  INTEGER NOT NULL,
+            assigned_at  INTEGER NOT NULL,
+            PRIMARY KEY (op_id, user_id)
+        )
+        """
+    )
+    # Ships: a group with named seats; members sit in one seat
+    await _ensure_column(db, "op_squads", "kind", "TEXT NOT NULL DEFAULT 'squad'")
+    await _ensure_column(db, "op_squads", "roles_json", "TEXT")
+    await _ensure_column(db, "op_squad_members", "role", "TEXT")
+    # A squad can sit on a named ship ("Alpha on Polaris")
+    await _ensure_column(db, "op_squads", "ship", "TEXT")
+    # Members who turned off squad DMs, per server
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_dm_optout (
+            guild_id  INTEGER NOT NULL,
+            user_id   INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, user_id)
+        )
+        """
+    )
+    # Where the op's roster card was posted, so it can be refreshed
+    await _ensure_column(db, "ops", "roster_channel_id", "INTEGER")
+    await _ensure_column(db, "ops", "roster_message_id", "INTEGER")
 
     # Record that the canonical schema has been applied
     await db.execute(
