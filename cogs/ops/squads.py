@@ -18,6 +18,7 @@ AI Notes:
 """
 
 import re
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import discord
@@ -321,6 +322,7 @@ class ManagePicker(discord.ui.View):
                 view=None,
             )
             await self.cog.refresh_roster(self.op)
+            await self.cog.dm_placed(self.op, [u for u in added if u != inner.user.id])
 
         members.callback = chosen  # type: ignore[method-assign,assignment]
         view = discord.ui.View(timeout=PICKER_TIMEOUT)
@@ -458,6 +460,8 @@ class SquadCommands(app_commands.Group):
             allowed_mentions=NO_PINGS,
         )
         await self.cog.refresh_roster(target)
+        if member.id != interaction.user.id:
+            await self.cog.dm_placed(target, [member.id])
 
     @app_commands.command(name="remove", description="Take a member out of their squad")
     @app_commands.describe(member="Member", op="Op number")
@@ -555,6 +559,82 @@ class SquadCommands(app_commands.Group):
         )
         if plan:
             await self.cog.refresh_roster(target)
+            await self.cog.dm_placed(target, [u for u, _s, _r in plan])
+
+    @app_commands.command(
+        name="notify", description="DM everyone in the op's squads (or one squad)"
+    )
+    @app_commands.describe(
+        message="What to tell them, e.g. Form up at Port Olisar in 5",
+        squad="Only this squad",
+        op="Op number",
+    )
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def notify(
+        self,
+        interaction: discord.Interaction,
+        message: app_commands.Range[str, 1, 1500],
+        squad: str | None = None,
+        op: int | None = None,
+    ) -> None:
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        squads = await op_squads.list_squads(target.id)
+        if squad is not None:
+            chosen = await self._squad(interaction, target, squad)
+            if chosen is None:
+                return
+            squads = [chosen]
+        recipients = [u for s in squads for u in s.members]
+        if not recipients:
+            await interaction.response.send_message(
+                "Nobody is in a squad yet.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        sent, skipped = await self.cog.dm_members(
+            target,
+            recipients,
+            lambda _u: (
+                f"📣 **Op #{target.id}: {target.name}** from "
+                f"{interaction.user.display_name}:\n{message}"
+            ),
+        )
+        note = (
+            f" {skipped} couldn't be reached (DMs closed or turned off)."
+            if skipped
+            else ""
+        )
+        await interaction.followup.send(
+            f"📣 Sent to {sent} member(s).{note}", ephemeral=True
+        )
+
+    @app_commands.command(
+        name="dms", description="Turn squad DMs from the bot on or off for yourself"
+    )
+    @app_commands.describe(setting="on or off")
+    @app_commands.choices(
+        setting=[
+            app_commands.Choice(name="on", value="on"),
+            app_commands.Choice(name="off", value="off"),
+        ]
+    )
+    @app_commands.guild_only()
+    async def dms(
+        self, interaction: discord.Interaction, setting: app_commands.Choice[str]
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        enabled = setting.value == "on"
+        await op_squads.set_dms(guild.id, interaction.user.id, enabled=enabled)
+        await interaction.response.send_message(
+            "🔔 Squad DMs are on."
+            if enabled
+            else "🔕 Squad DMs are off. Turn them back on with `/squad dms on`.",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="rename", description="Rename a squad or ship")
     @app_commands.describe(
@@ -807,6 +887,60 @@ class SquadsCog(commands.Cog):
             )
         except discord.HTTPException as exc:
             logger.warning("Couldn't refresh roster", extra={"error": str(exc)})
+
+    async def dm_members(
+        self, op: Op, user_ids: list[int], text_for: Callable[[int], str]
+    ) -> tuple[int, int]:
+        """DM each member ``text_for(user_id)``, skipping anyone who opted out.
+
+        Returns (sent, skipped). Closed DMs count as skipped; nothing raises.
+        """
+        guild = self.bot.get_guild(op.guild_id)
+        opted_out = await op_squads.dm_opted_out(op.guild_id)
+        sent = skipped = 0
+        for user_id in dict.fromkeys(user_ids):
+            member = guild.get_member(user_id) if guild else None
+            if member is None or user_id in opted_out or getattr(member, "bot", False):
+                skipped += 1
+                continue
+            try:
+                await member.send(
+                    text_for(user_id) + "\n-# Turn these off with /squad dms off.",
+                    allowed_mentions=NO_PINGS,
+                )
+                sent += 1
+            except discord.HTTPException:
+                skipped += 1
+        return sent, skipped
+
+    async def dm_placed(self, op: Op, user_ids: list[int]) -> int:
+        """Tell members someone else put them in a squad: where, and a roster link."""
+        if not user_ids:
+            return 0
+        squads = await op_squads.list_squads(op.id)
+        where = await op_squads.get_roster_message(op.id)
+        link = (
+            f"\nRoster: https://discord.com/channels/{op.guild_id}/{where[0]}/{where[1]}"
+            if where
+            else ""
+        )
+        guild = self.bot.get_guild(op.guild_id)
+        server = f" in **{guild.name}**" if guild else ""
+
+        def text(user_id: int) -> str:
+            squad = next((s for s in squads if user_id in s.members), None)
+            if squad is None:
+                return f"You were taken out of your squad for **Op #{op.id}: {op.name}**{server}."
+            role = squad.seats.get(user_id)
+            voice = f"\nVoice: <#{squad.channel_id}>" if squad.channel_id else ""
+            return (
+                f"🧭 You're in **{squad.label}**"
+                + (f" as **{role}**" if role else "")
+                + f" for **Op #{op.id}: {op.name}**{server}.{voice}{link}"
+            )
+
+        sent, _skipped = await self.dm_members(op, user_ids, text)
+        return sent
 
     async def apply_moves(
         self, guild: discord.Guild, plan: list[tuple[int, int]]

@@ -1160,10 +1160,16 @@ class InternalAPIClient:
         response.raise_for_status()
         return response.json()
 
-    async def refresh_op_roster(self, guild_id: int, op_id: int) -> dict:
-        """Ask the bot to re-render an op's roster card in Discord."""
+    async def refresh_op_roster(
+        self, guild_id: int, op_id: int, notify: list[int] | None = None
+    ) -> dict:
+        """Ask the bot to re-render an op's roster card in Discord, and DM
+        ``notify`` members where they were placed."""
         client = await self._get_client()
-        response = await client.post(f"/guilds/{guild_id}/ops/{op_id}/roster/refresh")
+        response = await client.post(
+            f"/guilds/{guild_id}/ops/{op_id}/roster/refresh",
+            json={"notify": [str(u) for u in notify or []]},
+        )
         response.raise_for_status()
         return response.json()
 

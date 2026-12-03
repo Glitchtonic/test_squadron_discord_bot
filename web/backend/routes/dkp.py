@@ -573,7 +573,9 @@ async def autofill_bench(
     )
     if plan:
         try:
-            await internal_api.refresh_op_roster(guild_id, op.id)
+            await internal_api.refresh_op_roster(
+                guild_id, op.id, [u for u, _s, _r in plan]
+            )
         except Exception as exc:  # the dashboard change stands even if Discord lags
             logger.warning("Roster card refresh failed", extra={"error": str(exc)})
     squads = await op_squads.list_squads(op.id)
@@ -616,8 +618,9 @@ async def move_member(
             )
     except op_squads.SquadError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    notify = [user_id] if user_id != actor else []
     try:
-        await internal_api.refresh_op_roster(guild_id, op.id)
+        await internal_api.refresh_op_roster(guild_id, op.id, notify)
     except Exception as exc:  # the dashboard change stands even if Discord lags
         logger.warning("Roster card refresh failed", extra={"error": str(exc)})
     squads = await op_squads.list_squads(op.id)

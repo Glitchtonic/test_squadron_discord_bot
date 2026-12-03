@@ -358,6 +358,18 @@ ALL_COMMANDS = [
         category="Ops",
     ),
     BotCommand(
+        name="/squad notify <message> [squad] [op]",
+        description="DM everyone in the op's squads, or one squad.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad dms <on|off>",
+        description="Turn squad DMs from the bot on or off for yourself.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
         name="/squad rename <squad> <name> [op]",
         description="Rename a squad or ship.",
         permission_level=PermissionLevel.STAFF,

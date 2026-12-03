@@ -282,6 +282,7 @@ async def test_roster_board_moves_members(
     ]
     assert [b["user_id"] for b in data["bench"]] == ["1"]
     assert fake_internal_api.roster_refreshes == [(GUILD, op.id)]
+    assert fake_internal_api.roster_dms == [2]  # told where they were put
 
     await client.put(
         f"/api/dkp/ops/{op.id}/roster/1",
@@ -344,3 +345,4 @@ async def test_roster_board_autofill(client, mock_admin_session, fake_internal_a
     assert [m["seat"] for m in data["squads"][0]["members"]] == ["Medic", "Rifle"]
     assert len(data["bench"]) == 1
     assert fake_internal_api.roster_refreshes == [(GUILD, op.id)]
+    assert len(fake_internal_api.roster_dms) == 2

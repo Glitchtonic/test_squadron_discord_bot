@@ -822,3 +822,32 @@ async def get_roster_message(op_id: int) -> tuple[int, int] | None:
     if row is None or row[0] is None or row[1] is None:
         return None
     return int(row[0]), int(row[1])
+
+
+# ---------------------------------------------------------------------------
+# DM preferences
+# ---------------------------------------------------------------------------
+
+
+async def set_dms(guild_id: int, user_id: int, *, enabled: bool) -> None:
+    """Turn squad DMs on or off for a member (they're on by default)."""
+    async with Database.get_connection() as db:
+        if enabled:
+            await db.execute(
+                "DELETE FROM op_dm_optout WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+        else:
+            await db.execute(
+                "INSERT OR IGNORE INTO op_dm_optout (guild_id, user_id) VALUES (?, ?)",
+                (guild_id, user_id),
+            )
+        await db.commit()
+
+
+async def dm_opted_out(guild_id: int) -> set[int]:
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            "SELECT user_id FROM op_dm_optout WHERE guild_id = ?", (guild_id,)
+        )
+        return {int(r[0]) for r in await cursor.fetchall()}

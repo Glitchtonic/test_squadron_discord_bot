@@ -715,7 +715,9 @@ class InternalAPIServer:
 
     async def refresh_op_roster(self, request: web.Request) -> web.Response:
         """
-        Re-render an op's squad roster card in Discord after a dashboard edit.
+        Re-render an op's squad roster card in Discord after a dashboard edit,
+        and DM anyone in the optional JSON body's ``notify`` list where they
+        were placed.
 
         Path: POST /guilds/{guild_id}/ops/{op_id}/roster/refresh
         Headers: Authorization: Bearer <api_key>
@@ -737,7 +739,13 @@ class InternalAPIServer:
         if op is None or cog is None:
             return web.json_response({"refreshed": False})
         await cog.refresh_roster(op)  # type: ignore[attr-defined]
-        return web.json_response({"refreshed": True})
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            body = {}
+        notify = [int(u) for u in (body or {}).get("notify", [])][:100]
+        dms = await cog.dm_placed(op, notify) if notify else 0  # type: ignore[attr-defined]
+        return web.json_response({"refreshed": True, "dms": dms})
 
     async def leave_guild(self, request: web.Request) -> web.Response:
         """

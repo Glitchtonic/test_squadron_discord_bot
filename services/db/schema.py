@@ -1041,6 +1041,16 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     await _ensure_column(db, "op_squad_members", "role", "TEXT")
     # A squad can sit on a named ship ("Alpha on Polaris")
     await _ensure_column(db, "op_squads", "ship", "TEXT")
+    # Members who turned off squad DMs, per server
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_dm_optout (
+            guild_id  INTEGER NOT NULL,
+            user_id   INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, user_id)
+        )
+        """
+    )
     # Where the op's roster card was posted, so it can be refreshed
     await _ensure_column(db, "ops", "roster_channel_id", "INTEGER")
     await _ensure_column(db, "ops", "roster_message_id", "INTEGER")

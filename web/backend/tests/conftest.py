@@ -246,8 +246,11 @@ async def mock_unauthorized_session():
 class FakeInternalAPIClient:
     """Simple fake internal API client for tests."""
 
-    async def refresh_op_roster(self, guild_id: int, op_id: int) -> dict:
+    async def refresh_op_roster(
+        self, guild_id: int, op_id: int, notify: list[int] | None = None
+    ) -> dict:
         self.roster_refreshes.append((guild_id, op_id))
+        self.roster_dms.extend(notify or [])
         return {"refreshed": True}
 
     def __init__(self):
@@ -260,6 +263,7 @@ class FakeInternalAPIClient:
         ] = {}  # (guild_id, user_id) -> member_data
         self.refresh_calls: list[dict] = []
         self.roster_refreshes: list[tuple[int, int]] = []
+        self.roster_dms: list[int] = []
         self.channels_by_guild: dict[int, list[dict]] = {}
         self.occupied_voice_channels: dict[int, list[dict]] = {}
         self.health_data: dict | None = None

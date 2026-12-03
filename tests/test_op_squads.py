@@ -523,3 +523,86 @@ async def test_autofill_command_places_voice_members(temp_db, cog: SquadsCog) ->
     group = cog.group
     await group.autofill.callback(group, ix, None, None)  # type: ignore[arg-type]
     assert "Auto-filled 2 member(s). 1 didn't fit" in _last(ix)["content"]
+
+
+def _dm_guild(cog: SquadsCog, *ids: int) -> dict[int, Any]:
+    """Make the bot's guild return members whose DMs are recorded."""
+    members = {}
+    for user_id in ids:
+        member = _member(user_id)
+        member.send = AsyncMock()
+        members[user_id] = member
+    cog.bot.get_guild.return_value = SimpleNamespace(  # type: ignore[attr-defined]
+        id=GUILD, name="TestGuild", get_member=members.get
+    )
+    return members
+
+
+@pytest.mark.asyncio
+async def test_placed_members_get_a_dm(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    alpha, _ = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha [Medic, Rifle], Bravo:2")
+    )
+    await op_squads.set_channel(op.id, alpha.id, 55)
+    await op_squads.set_roster_message(op.id, 70, 80)
+    members = _dm_guild(cog, 5, 6)
+    await op_squads.set_dms(GUILD, 6, enabled=False)
+
+    ix = _interaction(_member(9))
+    await cog.group.assign.callback(cog.group, ix, members[5], "alpha", "rifle", None)  # type: ignore[arg-type]
+
+    text = members[5].send.call_args.args[0]
+    assert "You're in **Alpha** as **Rifle** for **Op #" in text
+    assert "<#55>" in text and f"/channels/{GUILD}/70/80" in text
+    assert "/squad dms off" in text
+    # Opted-out members are skipped
+    assert await cog.dm_placed(op, [6]) == 0
+    members[6].send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_self_join_sends_no_dm(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:2"))
+    members = _dm_guild(cog, 5)
+    ix = _interaction(members[5])
+    await cog.handle_roster_button(ix, op.id, "auto")  # type: ignore[arg-type]
+    assert "You're in **Alpha**" in _last(ix)["content"]
+    members[5].send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_notify_and_dm_toggle(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    alpha, bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:2, Bravo:2")
+    )
+    await op_squads.assign(op.id, alpha.id, [5], 9)
+    await op_squads.assign(op.id, bravo.id, [6, 7], 9)
+    members = _dm_guild(cog, 5, 6, 7)
+    members[7].send.side_effect = discord.Forbidden(MagicMock(status=403), "closed")
+    group = cog.group
+
+    ix = _interaction(_member(6))
+    await group.dms.callback(group, ix, app_commands_choice("off"))  # type: ignore[arg-type]
+    assert "Squad DMs are off" in _last(ix)["content"]
+
+    ix = _interaction(_member(9))
+    ix.followup = SimpleNamespace(send=AsyncMock())  # type: ignore[attr-defined]
+    ix.response.defer = AsyncMock()  # type: ignore[attr-defined]
+    await group.notify.callback(group, ix, "Form up in 5", None, None)  # type: ignore[arg-type]
+
+    assert "Form up in 5" in members[5].send.call_args.args[0]
+    members[6].send.assert_not_awaited()
+    sent = ix.followup.send.call_args.args[0]  # type: ignore[attr-defined]
+    assert (
+        sent
+        == "📣 Sent to 1 member(s). 2 couldn't be reached (DMs closed or turned off)."
+    )
+
+
+def app_commands_choice(value: str) -> Any:
+    from discord import app_commands
+
+    return app_commands.Choice(name=value, value=value)
