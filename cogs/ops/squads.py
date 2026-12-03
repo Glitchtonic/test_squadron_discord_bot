@@ -5,8 +5,10 @@ saved template name) -> members press **Join a squad** on the roster card,
 or officers use **Manage roster** / ``/squad assign`` -> ``/squad move``
 sends everyone in voice to their squad's channel.
 
-Ships work the same way, with seats: ``/squad setup squads:"Polaris [Pilot,
-Gunner x4], Alpha:4"``. Joining a ship means picking a free seat.
+Squads can have capped roles and sit on ships: ``/squad setup squads:"Alpha
+[Medic, Rifle x3], Bravo on Polaris [Pilot, Gunner x2]"``. Members pick a
+squad or role, or press **Auto-fill me** to take the emptiest open spot;
+staff can ``/squad autofill`` everyone in the op's voice channels.
 
 AI Notes:
     No ``from __future__ import annotations``: commands use
@@ -47,11 +49,14 @@ def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
     slots = sum(s.slots for s in squads)
     embed = discord.Embed(
         title=f"🧭 Squads · Op #{op.id}: {op.name}",
-        description=f"{filled}/{slots} slots filled. Press **Join a squad** to sign up.",
+        description=(
+            f"{filled}/{slots} slots filled. Press **Join a squad** to pick a "
+            "squad or role, or **Auto-fill me** to take any open spot."
+        ),
         color=SQUAD_COLOR,
     )
     for squad in squads:
-        if squad.is_ship:
+        if squad.has_roles:
             order = {role: i for i, role in enumerate(dict.fromkeys(squad.roles))}
             crew = sorted(
                 squad.members, key=lambda u: order.get(squad.seats.get(u, ""), 99)
@@ -73,7 +78,7 @@ def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
             if squad.free:
                 lines.append(f"*{squad.free} open*")
         channel = f" · <#{squad.channel_id}>" if squad.channel_id else ""
-        icon = "🚀 " if squad.is_ship or squad.ship else ""
+        icon = "🚀 " if squad.ship else ""
         embed.add_field(
             name=f"{icon}{squad.label} ({len(squad.members)}/{squad.slots}){'' if not squad.full else ' · full'}",
             value=("\n".join(lines) + channel)[:1024],
@@ -85,7 +90,7 @@ def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
 
 def roster_view(op_id: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
-    for action in ("join", "leave", "manage"):
+    for action in ("join", "auto", "leave", "manage"):
         view.add_item(RosterButton(op_id, action))
     return view
 
@@ -98,12 +103,13 @@ def _cog(interaction: discord.Interaction) -> "SquadsCog | None":
 
 class RosterButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"ops:sq:(?P<op>[0-9]+):(?P<action>join|leave|manage)",
+    template=r"ops:sq:(?P<op>[0-9]+):(?P<action>join|auto|leave|manage)",
 ):
     """Join / Leave / Manage roster buttons on a roster card."""
 
     LABELS: ClassVar[dict[str, tuple[str, discord.ButtonStyle]]] = {
         "join": ("Join a squad", discord.ButtonStyle.success),
+        "auto": ("Auto-fill me", discord.ButtonStyle.secondary),
         "leave": ("Leave my squad", discord.ButtonStyle.secondary),
         "manage": ("Manage roster", discord.ButtonStyle.primary),
     }
@@ -147,7 +153,7 @@ def _squad_options(
 ) -> list[discord.SelectOption]:
     return [
         discord.SelectOption(
-            label=f"{'🚀 ' if s.is_ship or s.ship else ''}{s.label} ({len(s.members)}/{s.slots})"[
+            label=f"{'🚀 ' if s.ship else ''}{s.label} ({len(s.members)}/{s.slots})"[
                 :100
             ],
             value=str(s.id),
@@ -157,33 +163,60 @@ def _squad_options(
     ][:25]
 
 
-def _join_options(squads: list[Squad]) -> list[discord.SelectOption]:
-    """Open squads, and one option per open seat role on each ship.
+def _icon(squad: Squad) -> str:
+    return "🚀 " if squad.ship else ""
 
-    Values are ``"<squad id>"`` or ``"<squad id>:<seat>"``.
+
+def _join_options(squads: list[Squad]) -> list[discord.SelectOption]:
+    """Auto-fill, any squad by role, then each open squad or role spot.
+
+    Values: ``"auto"``, ``"role:<role>"``, ``"<squad id>"`` or
+    ``"<squad id>:<role>"``.
     """
-    options: list[discord.SelectOption] = []
+    options = [
+        discord.SelectOption(
+            label="🎲 Auto-fill: put me in any open spot", value="auto"
+        )
+    ]
+    by_role: dict[str, list[int]] = {}
+    for squad in squads:
+        for role, free in squad.open_seats().items():
+            by_role.setdefault(role, []).append(free)
+    for role, counts in by_role.items():
+        if len(counts) > 1:
+            options.append(
+                discord.SelectOption(
+                    label=f"Any squad as {role} ({sum(counts)} open)"[:100],
+                    value=f"role:{role}"[:100],
+                )
+            )
     for squad in squads:
         if squad.full:
             continue
-        if squad.is_ship:
+        if squad.has_roles:
             for role, free in squad.open_seats().items():
                 options.append(
                     discord.SelectOption(
-                        label=f"🚀 {squad.label} · {role} ({free} open)"[:100],
+                        label=f"{_icon(squad)}{squad.label} · {role} ({free} open)"[
+                            :100
+                        ],
                         value=f"{squad.id}:{role}"[:100],
                     )
                 )
         else:
             options.append(
                 discord.SelectOption(
-                    label=f"{'🚀 ' if squad.ship else ''}{squad.label} ({squad.free} open)"[
-                        :100
-                    ],
+                    label=f"{_icon(squad)}{squad.label} ({squad.free} open)"[:100],
                     value=str(squad.id),
                 )
             )
     return options[:25]
+
+
+def _placed_text(squads: list[Squad], squad_id: int, role: str | None) -> str:
+    squad = next((s for s in squads if s.id == squad_id), None)
+    name = squad.label if squad else "the squad"
+    return f"**{name}**" + (f" as **{role}**" if role else "")
 
 
 class JoinPicker(discord.ui.View):
@@ -194,31 +227,42 @@ class JoinPicker(discord.ui.View):
         self.cog = cog
         self.op = op
         select: discord.ui.Select[Any] = discord.ui.Select(
-            placeholder="Pick a squad or a seat", options=_join_options(squads)
+            placeholder="Pick a squad, a role, or auto-fill",
+            options=_join_options(squads),
         )
         select.callback = self._picked  # type: ignore[method-assign]
         self.select = select
         self.add_item(select)
 
     async def _picked(self, interaction: discord.Interaction) -> None:
-        raw_id, _, role = self.select.values[0].partition(":")
-        squad_id = int(raw_id)
+        value = self.select.values[0]
+        user_id = interaction.user.id
         try:
-            await op_squads.assign(
-                self.op.id,
-                squad_id,
-                [interaction.user.id],
-                interaction.user.id,
-                role=role or None,
-            )
+            if value == "auto" or value.startswith("role:"):
+                wanted = value.removeprefix("role:") if value != "auto" else None
+                await op_squads.unassign(self.op.id, user_id)
+                plan = await op_squads.autofill(
+                    self.op.id, [user_id], user_id, role=wanted
+                )
+                if not plan:
+                    raise SquadError(
+                        f"No open {wanted} spot left."
+                        if wanted
+                        else "Every squad is full."
+                    )
+                _user, squad_id, role = plan[0]
+            else:
+                raw_id, _, picked = value.partition(":")
+                squad_id, role = int(raw_id), picked or None
+                await op_squads.assign(
+                    self.op.id, squad_id, [user_id], user_id, role=role
+                )
         except SquadError as exc:
             await interaction.response.edit_message(content=f"❌ {exc}", view=None)
             return
         squads = await op_squads.list_squads(self.op.id)
-        name = next((s.name for s in squads if s.id == squad_id), "the squad")
-        seat = f" as **{role}**" if role else ""
         await interaction.response.edit_message(
-            content=f"✅ You're in **{name}**{seat}.", view=None
+            content=f"✅ You're in {_placed_text(squads, squad_id, role)}.", view=None
         )
         await self.cog.refresh_roster(self.op, squads)
 
@@ -263,9 +307,9 @@ class ManagePicker(discord.ui.View):
                 await inner.response.edit_message(content=f"❌ {exc}", view=None)
                 return
             seats = (
-                " New crew took the first free seats; change one with "
-                "`/squad assign seat:`."
-                if squad.is_ship and added
+                " New members took the first free roles; change one with "
+                "`/squad assign role:`."
+                if squad.has_roles and added
                 else ""
             )
             await inner.response.edit_message(
@@ -344,7 +388,7 @@ class SquadCommands(app_commands.Group):
         name="setup", description="Give the op squads and post the roster"
     )
     @app_commands.describe(
-        squads='Template, squads like "Alpha:4, Bravo:4" or ships like "Polaris [Pilot, Gunner x4]"',
+        squads='Template, or squads like "Alpha:4, Bravo [Medic, Rifle x3], Charlie on Polaris:4"',
         op="Op number (only needed when several ops are live)",
     )
     @app_commands.guild_only()
@@ -373,12 +417,12 @@ class SquadCommands(app_commands.Group):
         await self.cog.post_roster(target, created, interaction.channel)
 
     @app_commands.command(
-        name="assign", description="Put a member in a squad or a ship seat"
+        name="assign", description="Put a member in a squad (and role)"
     )
     @app_commands.describe(
         member="Member",
         squad="Squad or ship name",
-        seat="Ship seat, e.g. Pilot (leave out for the first free seat)",
+        role="Role, e.g. Medic or Pilot (leave out for the first free role)",
         op="Op number",
     )
     @app_commands.guild_only()
@@ -388,7 +432,7 @@ class SquadCommands(app_commands.Group):
         interaction: discord.Interaction,
         member: discord.Member,
         squad: str,
-        seat: str | None = None,
+        role: str | None = None,
         op: int | None = None,
     ) -> None:
         target = await self._op(interaction, op)
@@ -399,7 +443,7 @@ class SquadCommands(app_commands.Group):
             return
         try:
             await op_squads.assign(
-                target.id, chosen.id, [member.id], interaction.user.id, role=seat
+                target.id, chosen.id, [member.id], interaction.user.id, role=role
             )
         except SquadError as exc:
             await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
@@ -466,6 +510,51 @@ class SquadCommands(app_commands.Group):
             ephemeral=True,
         )
         await self.cog.refresh_roster(target)
+
+    @app_commands.command(
+        name="autofill",
+        description="Put everyone in the op's voice channels into open squad spots",
+    )
+    @app_commands.describe(role="Only fill this role, e.g. Medic", op="Op number")
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def autofill(
+        self,
+        interaction: discord.Interaction,
+        role: str | None = None,
+        op: int | None = None,
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        present: list[int] = []
+        for channel_id in target.channel_ids:
+            channel = guild.get_channel(channel_id)
+            present += [m.id for m in getattr(channel, "members", []) if not m.bot]
+        squads = await op_squads.list_squads(target.id)
+        if not squads:
+            await interaction.response.send_message(
+                "❌ This op has no squads yet. Add them with `/squad setup`.",
+                ephemeral=True,
+            )
+            return
+        placed_before = {u for s in squads for u in s.members}
+        waiting = [u for u in dict.fromkeys(present) if u not in placed_before]
+        plan = await op_squads.autofill(
+            target.id, waiting, interaction.user.id, role=role
+        )
+        left = len(waiting) - len(plan)
+        note = f" {left} didn't fit (no open spot)." if left else ""
+        await interaction.response.send_message(
+            f"🎲 Auto-filled {len(plan)} member(s).{note}"
+            if waiting
+            else "Everyone in the op's voice channels already has a squad.",
+            ephemeral=True,
+        )
+        if plan:
+            await self.cog.refresh_roster(target)
 
     @app_commands.command(name="rename", description="Rename a squad or ship")
     @app_commands.describe(
@@ -761,6 +850,28 @@ class SquadsCog(commands.Cog):
             )
             if removed:
                 await self.refresh_roster(op)
+            return
+        if action == "auto":
+            current = next((s for s in squads if member.id in s.members), None)
+            if current is not None:
+                await interaction.response.send_message(
+                    f"You're already in {_placed_text(squads, current.id, current.seats.get(member.id))}. "
+                    "Press **Leave my squad** first to be placed again.",
+                    ephemeral=True,
+                )
+                return
+            plan = await op_squads.autofill(op.id, [member.id], member.id)
+            if not plan:
+                await interaction.response.send_message(
+                    "Every squad is full.", ephemeral=True
+                )
+                return
+            _user, squad_id, role = plan[0]
+            squads = await op_squads.list_squads(op.id)
+            await interaction.response.send_message(
+                f"🎲 You're in {_placed_text(squads, squad_id, role)}.", ephemeral=True
+            )
+            await self.refresh_roster(op, squads)
             return
         if action == "join":
             if all(s.full for s in squads):

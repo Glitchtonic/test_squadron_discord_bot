@@ -1628,6 +1628,16 @@ export const dkpApi = {
     }>(`/api/dkp/ops/${opId}/roster/${userId}`, { squad_id: squadId, seat: seat ?? null });
     return response.data;
   },
+  /** Put everyone on the bench into open squad spots (optionally one role only). */
+  autofillRoster: async (opId: number, role?: string | null) => {
+    const response = await apiClient.post<{
+      success: boolean;
+      placed: number;
+      squads: OpSquad[];
+      bench: OpBenchMember[];
+    }>(`/api/dkp/ops/${opId}/roster/autofill`, { role: role ?? null });
+    return response.data;
+  },
   payout: async (opId: number, action: 'confirm' | 'cancel') => {
     const response = await apiClient.post<{
       success: boolean;

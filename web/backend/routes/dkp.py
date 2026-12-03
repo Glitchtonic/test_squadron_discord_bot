@@ -546,6 +546,48 @@ class RosterMove(BaseModel):
     seat: str | None = Field(default=None, max_length=24)
 
 
+class RosterAutofill(BaseModel):
+    """Auto-fill the bench, optionally only into one role."""
+
+    role: str | None = Field(default=None, max_length=24)
+
+
+@router.post("/ops/{op_id}/roster/autofill")
+async def autofill_bench(
+    op_id: int,
+    body: RosterAutofill,
+    current_user: UserProfile = Depends(require_staff()),
+    internal_api: InternalAPIClient = Depends(get_internal_api_client),
+) -> dict[str, Any]:
+    """Put everyone on the bench into the emptiest open squad spots."""
+    guild_id = ensure_active_guild(current_user)
+    op = await _get_op_or_404(guild_id, op_id)
+    if op.status != ops_service.STATUS_LIVE:
+        raise HTTPException(
+            status_code=400, detail="This op is over; its squads are locked"
+        )
+    reports = await ops_service.build_report(op, now=int(time.time()))
+    attendees = [r.user_id for r in reports]
+    plan = await op_squads.autofill(
+        op.id, attendees, int(current_user.user_id), role=body.role or None
+    )
+    if plan:
+        try:
+            await internal_api.refresh_op_roster(guild_id, op.id)
+        except Exception as exc:  # the dashboard change stands even if Discord lags
+            logger.warning("Roster card refresh failed", extra={"error": str(exc)})
+    squads = await op_squads.list_squads(op.id)
+    names = await _names(
+        internal_api, guild_id, attendees + [u for s in squads for u in s.members]
+    )
+    return {
+        "success": True,
+        "placed": len(plan),
+        "squads": _squads_payload(squads, names),
+        "bench": _bench_payload(squads, attendees, names),
+    }
+
+
 @router.put("/ops/{op_id}/roster/{user_id}")
 async def move_member(
     op_id: int,

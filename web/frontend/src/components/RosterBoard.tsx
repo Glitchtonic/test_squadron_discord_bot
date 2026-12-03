@@ -1,10 +1,10 @@
 import { useState, type DragEvent } from 'react';
 import { dkpApi, type OpBenchMember, type OpSquad } from '../api/endpoints';
-import { handleApiError } from '../utils/toast';
+import { handleApiError, showSuccess } from '../utils/toast';
 
 /**
  * Drag-and-drop roster for a live op: drag a member card from the bench (or
- * another squad) onto a squad, a ship, or a specific open seat. Every card
+ * another squad) onto a squad or a specific open role spot, or auto-fill the bench. Every card
  * also has a "Move to" menu, so it works without a mouse and on phones.
  * Each move saves straight away and the bot refreshes the Discord roster card.
  */
@@ -67,6 +67,24 @@ export default function RosterBoard({
       handleApiError(err, 'Could not move that member');
     } finally {
       setSaving(null);
+    }
+  };
+
+  const [autoBusy, setAutoBusy] = useState(false);
+  const autofill = async () => {
+    setAutoBusy(true);
+    try {
+      const result = await dkpApi.autofillRoster(opId);
+      onChange(result.squads, result.bench);
+      showSuccess(
+        result.bench.length
+          ? `Placed ${result.placed}; ${result.bench.length} didn't fit`
+          : `Placed ${result.placed} member(s)`,
+      );
+    } catch (err) {
+      handleApiError(err, 'Auto-fill failed');
+    } finally {
+      setAutoBusy(false);
     }
   };
 
@@ -142,9 +160,19 @@ export default function RosterBoard({
   return (
     <div className="mt-3">
       {editable && (
-        <p className="mb-2 text-xs text-gray-400">
-          Drag members onto a squad, ship or seat. Changes save at once and update the Discord roster card.
-        </p>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-gray-400">
+            Drag members onto a squad or role spot. Changes save at once and update the Discord roster card.
+          </p>
+          <button
+            type="button"
+            disabled={autoBusy || bench.length === 0}
+            onClick={() => void autofill()}
+            className="rounded bg-indigo-600 px-3 py-1 text-sm text-white disabled:opacity-50"
+          >
+            🎲 Auto-fill bench
+          </button>
+        </div>
       )}
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {editable && (

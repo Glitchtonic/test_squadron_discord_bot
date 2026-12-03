@@ -6,11 +6,11 @@ op's squads. Each member can be in one squad per op; assigning them to
 another squad moves them. Squads can be tied to a voice channel so officers
 can move everyone into place with one command.
 
-A group can also be a ship crew: "Polaris [Pilot, Gunner x4, Engineer x2]"
-gives the ship one seat per role, and each crew member sits in a seat.
-Ships and plain squads mix freely in one op. Any group can also be put on
-a ship by name ("Alpha on Polaris:4"), so several squads can share one big
-ship.
+Any squad can have roles with caps: "Alpha [Medic, Rifle x3]" gives Alpha
+one Medic and three Rifle spots, and each member fills one spot. Any squad
+can also be put on a ship by name ("Bravo on Polaris [Pilot, Gunner x2]"),
+so several squads can share one big ship. Members pick a squad or role
+themselves, or let ``autofill`` place them in the emptiest open spot.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ class SquadSpec:
 
     @property
     def kind(self) -> str:
-        return KIND_SHIP if self.roles else KIND_SQUAD
+        return KIND_SHIP if self.ship else KIND_SQUAD
 
 
 @dataclass(slots=True)
@@ -83,12 +83,12 @@ class Squad:
         return f"{self.name} · {self.ship}" if self.ship else self.name
 
     @property
-    def is_ship(self) -> bool:
+    def has_roles(self) -> bool:
         return bool(self.roles)
 
     @property
     def kind(self) -> str:
-        return KIND_SHIP if self.roles else KIND_SQUAD
+        return KIND_SHIP if self.ship else KIND_SQUAD
 
     @property
     def full(self) -> bool:
@@ -621,7 +621,7 @@ def _pick_seats(
     if not target.roles:
         if role:
             raise SquadError(
-                f"{target.name} is a squad, not a ship, so it has no seats."
+                f'{target.name} has no roles; give it some like "{target.name} [Medic, Rifle x3]".'
             )
         return {}
     free = target.open_seats()
@@ -635,15 +635,86 @@ def _pick_seats(
     wanted = target.match_role(role)
     if wanted is None:
         raise SquadError(
-            f'{target.name} has no "{role}" seat. Seats: {format_roles(target.roles)}.'
+            f'{target.name} has no "{role}" role. Roles: {format_roles(target.roles)}.'
         )
     moving = [u for u in unique if target.seats.get(u) != wanted]
     if len(moving) > free.get(wanted, 0):
         raise SquadError(
-            f"{target.name} has {free.get(wanted, 0)} free {wanted} seat(s); "
-            f"can't seat {len(moving)}."
+            f"{target.name} has {free.get(wanted, 0)} free {wanted} spot(s); "
+            f"can't add {len(moving)}."
         )
     return dict.fromkeys(moving, wanted)
+
+
+def plan_autofill(
+    squads: list[Squad],
+    user_ids: list[int],
+    *,
+    role: str | None = None,
+    squad_id: int | None = None,
+) -> list[tuple[int, int, str | None]]:
+    """Where auto-fill would put each member: ``(user_id, squad_id, role)``.
+
+    Members already in a squad are skipped. Each goes to the open squad with
+    the most free spots (ties go to the earlier squad), taking ``role`` if
+    asked, else that squad's first open role. Members who don't fit are left
+    out.
+    """
+    placed = {u for s in squads for u in s.members}
+    free = {s.id: s.free for s in squads}
+    open_roles = {s.id: Counter(s.open_seats()) for s in squads if s.roles}
+    plan: list[tuple[int, int, str | None]] = []
+    for user_id in dict.fromkeys(user_ids):
+        if user_id in placed:
+            continue
+        best: tuple[int, int, str | None] | None = None
+        best_score = (0, 0)
+        for position, squad in enumerate(squads):
+            if free[squad.id] <= 0 or (squad_id is not None and squad.id != squad_id):
+                continue
+            seat: str | None = None
+            if squad.roles:
+                left = open_roles[squad.id]
+                if role is not None:
+                    seat = squad.match_role(role)
+                    if seat is None or left[seat] <= 0:
+                        continue
+                else:
+                    seat = next((r for r in squad.roles if left[r] > 0), None)
+                    if seat is None:
+                        continue
+            elif role is not None:
+                continue
+            score = (free[squad.id], -position)
+            if best is None or score > best_score:
+                best, best_score = (user_id, squad.id, seat), score
+        if best is None:
+            continue
+        plan.append(best)
+        free[best[1]] -= 1
+        if best[2] is not None:
+            open_roles[best[1]][best[2]] -= 1
+        placed.add(user_id)
+    return plan
+
+
+async def autofill(
+    op_id: int,
+    user_ids: list[int],
+    actor_id: int,
+    *,
+    role: str | None = None,
+    squad_id: int | None = None,
+) -> list[tuple[int, int, str | None]]:
+    """Place members in open spots (see :func:`plan_autofill`).
+
+    Returns the placements made; members who didn't fit are not in it.
+    """
+    squads = await list_squads(op_id)
+    plan = plan_autofill(squads, user_ids, role=role, squad_id=squad_id)
+    for user_id, target, seat in plan:
+        await assign(op_id, target, [user_id], actor_id, role=seat)
+    return plan
 
 
 async def set_members(

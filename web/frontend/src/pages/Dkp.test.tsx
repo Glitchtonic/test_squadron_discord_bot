@@ -16,6 +16,7 @@ const { dkpApi, handleApiError, showSuccess, auth } = vi.hoisted(() => ({
     exportOp: vi.fn(),
     payout: vi.fn(),
     moveMember: vi.fn(),
+    autofillRoster: vi.fn(),
   },
   handleApiError: vi.fn(),
   showSuccess: vi.fn(),
@@ -176,5 +177,17 @@ describe('Dkp page', () => {
 
     fireEvent.change(screen.getByLabelText('Move Cass'), { target: { value: 'bench' } });
     await waitFor(() => expect(dkpApi.moveMember).toHaveBeenLastCalledWith(6, '3', null, null));
+
+    dkpApi.autofillRoster.mockResolvedValue({
+      success: true,
+      placed: 1,
+      squads: [{ ...ship, members: [{ user_id: '3', name: 'Cass', seat: 'Pilot' }] }],
+      bench: [],
+    });
+    dkpApi.moveMember.mockResolvedValue({ success: true, squads: [ship], bench: [{ user_id: '3', name: 'Cass' }] });
+    fireEvent.change(screen.getByLabelText('Move Cass'), { target: { value: 'bench' } });
+    fireEvent.click(await screen.findByText('🎲 Auto-fill bench'));
+    await waitFor(() => expect(dkpApi.autofillRoster).toHaveBeenCalledWith(6));
+    expect(showSuccess).toHaveBeenCalledWith('Placed 1 member(s)');
   });
 });

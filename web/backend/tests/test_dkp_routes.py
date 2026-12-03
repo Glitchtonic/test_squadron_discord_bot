@@ -237,7 +237,7 @@ async def test_op_detail_includes_squads(client, mock_admin_session):
     assert [(s["name"], s["slots"]) for s in squads] == [("Alpha", 2), ("Bravo", 3)]
     assert [m["user_id"] for m in squads[0]["members"]] == ["1"]
     assert squads[0]["kind"] == "squad" and squads[0]["members"][0]["seat"] is None
-    assert squads[1]["kind"] == "ship"
+    assert squads[1]["kind"] == "squad"  # roles without a ship
     assert squads[1]["seats"] == ["Pilot", "Gunner", "Gunner"]
     assert squads[1]["members"][0]["seat"] == "Gunner"
 
@@ -317,3 +317,30 @@ async def test_staff_only_roster_board(client, mock_unauthorized_session):
         cookies={"session": mock_unauthorized_session},
     )
     assert response.status_code in {400, 403}
+
+
+@pytest.mark.asyncio
+async def test_roster_board_autofill(client, mock_admin_session, fake_internal_api):
+    op = await ops_service.start_op(
+        guild_id=GUILD,
+        name="Escort",
+        channel_ids=[10],
+        leader_id=1,
+        actor_id=9,
+        rules=OpsRules(),
+        present=[(1, 10), (2, 10), (3, 10)],
+        in_game=[],
+    )
+    await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha [Medic, Rifle]"))
+
+    response = await client.post(
+        f"/api/dkp/ops/{op.id}/roster/autofill",
+        json={},
+        cookies={"session": mock_admin_session},
+    )
+
+    data = response.json()
+    assert response.status_code == 200 and data["placed"] == 2
+    assert [m["seat"] for m in data["squads"][0]["members"]] == ["Medic", "Rifle"]
+    assert len(data["bench"]) == 1
+    assert fake_internal_api.roster_refreshes == [(GUILD, op.id)]

@@ -72,7 +72,7 @@ def test_parse_spec_ships_with_seats() -> None:
     assert specs[0] == SquadSpec(
         "Polaris", 4, ("Pilot", "Gunner", "Gunner", "Engineer")
     )
-    assert specs[0].kind == "ship" and specs[1].kind == "squad"
+    assert specs[0].kind == "squad" and specs[0].roles  # roles, but no ship
     assert specs[2].roles == ("Pilot", "Crew", "Crew")
     assert (
         op_squads.format_spec(specs)
@@ -212,10 +212,10 @@ async def test_ship_seats(temp_db) -> None:
     await op_squads.assign(op.id, ship.id, [1], 9, role="gunner")
     await op_squads.assign(op.id, ship.id, [2], 9)  # first free seat
     (ship,) = await op_squads.list_squads(op.id)
-    assert ship.is_ship and ship.seats == {1: "Gunner", 2: "Pilot"}
+    assert ship.has_roles and ship.seats == {1: "Gunner", 2: "Pilot"}
     assert ship.open_seats() == {"Gunner": 1}
 
-    with pytest.raises(SquadError, match='no "Medic" seat'):
+    with pytest.raises(SquadError, match='no "Medic" role'):
         await op_squads.assign(op.id, ship.id, [3], 9, role="Medic")
     with pytest.raises(SquadError, match="0 free Pilot"):
         await op_squads.assign(op.id, ship.id, [3], 9, role="Pilot")
@@ -239,7 +239,7 @@ async def test_resizing_a_ship_reseats_its_crew(temp_db) -> None:
     )
     assert ship.seats == {1: "Pilot", 2: "Gunner", 3: "Engineer"}
     (squad,) = await op_squads.set_squads(op.id, op_squads.parse_spec("Polaris:3"))
-    assert not squad.is_ship and squad.seats == {} and squad.members == [1, 2, 3]
+    assert not squad.has_roles and squad.seats == {} and squad.members == [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -256,7 +256,7 @@ def test_roster_embed_lists_seats() -> None:
         1, 7, "Polaris", 3, None, 0, [5], ("Pilot", "Gunner", "Gunner"), {5: "Gunner"}
     )
     embed = roster_embed(op, [ship])  # type: ignore[arg-type]
-    assert embed.fields[0].name == "🚀 Polaris (1/3)"
+    assert embed.fields[0].name == "Polaris (1/3)"
     assert "Gunner: <@5>" in embed.fields[0].value
     assert "*Open: Pilot, Gunner*" in embed.fields[0].value
 
@@ -345,7 +345,7 @@ async def test_join_and_leave_buttons(temp_db, cog: SquadsCog) -> None:
     await cog.handle_roster_button(ix, op.id, "join")  # type: ignore[arg-type]
     view = _last(ix)["view"]
     assert isinstance(view, squads_cog.JoinPicker)
-    assert [o.value for o in view.select.options] == [str(alpha.id)]
+    assert [o.value for o in view.select.options] == ["auto", str(alpha.id)]
 
     await op_squads.assign(op.id, alpha.id, [5], 5)
     ix = _interaction(_member(6))
@@ -368,11 +368,12 @@ async def test_join_picker_offers_ship_seats(temp_db, cog: SquadsCog) -> None:
     await cog.handle_roster_button(ix, op.id, "join")  # type: ignore[arg-type]
     view = _last(ix)["view"]
     assert [o.value for o in view.select.options] == [
+        "auto",
         f"{ship.id}:Pilot",
         f"{ship.id}:Gunner",
         str(squad.id),
     ]
-    assert view.select.options[1].label == "🚀 Polaris · Gunner (2 open)"
+    assert view.select.options[2].label == "Polaris · Gunner (2 open)"
 
 
 @pytest.mark.asyncio
@@ -465,3 +466,60 @@ async def test_rename_and_ship_commands(temp_db, cog: SquadsCog) -> None:
     assert "is on **Polaris**" in _last(ix)["content"]
     embed = roster_embed(op, await op_squads.list_squads(op.id))
     assert embed.fields[0].name.startswith("🚀 Red Team · Polaris (0/2)")
+
+
+def test_plan_autofill_balances_and_respects_roles() -> None:
+    squads = [
+        Squad(
+            1, 7, "Alpha", 3, None, 0, [10], ("Medic", "Rifle", "Rifle"), {10: "Rifle"}
+        ),
+        Squad(2, 7, "Bravo", 2, None, 1, []),
+        Squad(3, 7, "Charlie", 1, None, 2, [11]),
+    ]
+    plan = op_squads.plan_autofill(squads, [10, 1, 2, 3, 4, 5])
+    # 10 is already placed; the emptiest squad goes first, ties to the earlier one
+    assert plan == [(1, 1, "Medic"), (2, 2, None), (3, 1, "Rifle"), (4, 2, None)]
+    medics = op_squads.plan_autofill(squads, [1, 2], role="medic")
+    assert medics == [(1, 1, "Medic")]  # only one Medic spot; 2 doesn't fit
+
+
+@pytest.mark.asyncio
+async def test_auto_fill_button_and_role_pick(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    await op_squads.set_squads(
+        op.id,
+        op_squads.parse_spec("Alpha [Medic, Rifle], Bravo [Medic, Pilot], C [Medic]"),
+    )
+
+    ix = _interaction(_member(5))
+    await cog.handle_roster_button(ix, op.id, "auto")  # type: ignore[arg-type]
+    assert "You're in **Alpha** as **Medic**" in _last(ix)["content"]
+    ix = _interaction(_member(5))
+    await cog.handle_roster_button(ix, op.id, "auto")  # type: ignore[arg-type]
+    assert "already in **Alpha**" in _last(ix)["content"]
+
+    ix = _interaction(_member(6))
+    await cog.handle_roster_button(ix, op.id, "join")  # type: ignore[arg-type]
+    view = _last(ix)["view"]
+    assert "role:Medic" in [o.value for o in view.select.options]
+    view.select._values = ["role:Medic"]  # type: ignore[attr-defined]
+    view.select._selected_values = ["role:Medic"]  # type: ignore[attr-defined]
+    ix.response.edit_message = AsyncMock()  # type: ignore[attr-defined]
+    await view._picked(ix)
+    squads = await op_squads.list_squads(op.id)
+    assert squads[1].seats == {6: "Medic"}
+    assert (
+        "**Bravo** as **Medic**" in ix.response.edit_message.call_args.kwargs["content"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_autofill_command_places_voice_members(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:1, Bravo:1"))
+    voice = SimpleNamespace(members=[_member(1), _member(2), _member(3)])
+    ix = _interaction(_member(9))
+    ix.guild.get_channel = lambda _cid: voice  # type: ignore[attr-defined]
+    group = cog.group
+    await group.autofill.callback(group, ix, None, None)  # type: ignore[arg-type]
+    assert "Auto-filled 2 member(s). 1 didn't fit" in _last(ix)["content"]

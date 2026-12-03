@@ -334,20 +334,26 @@ ALL_COMMANDS = [
         name="/squad setup <squads or template> [op]",
         description=(
             "Give a live op squads or ships, e.g. "
-            '"Alpha:4, Bravo on Polaris [Pilot, Gunner x2]".'
+            '"Alpha:4, Bravo [Medic, Rifle x3], Charlie on Polaris:4".'
         ),
         permission_level=PermissionLevel.STAFF,
         category="Ops",
     ),
     BotCommand(
-        name="/squad assign <member> <squad> [seat] [op]",
-        description="Put a member in a squad or ship seat (moves them from any other).",
+        name="/squad assign <member> <squad> [role] [op]",
+        description="Put a member in a squad and role (moves them from any other).",
         permission_level=PermissionLevel.STAFF,
         category="Ops",
     ),
     BotCommand(
         name="/squad remove <member> [op]",
         description="Take a member out of their squad.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad autofill [role] [op]",
+        description="Put everyone in the op's voice channels into open squad spots.",
         permission_level=PermissionLevel.STAFF,
         category="Ops",
     ),
