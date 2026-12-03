@@ -15,6 +15,7 @@ const { dkpApi, handleApiError, showSuccess, auth } = vi.hoisted(() => ({
     getOp: vi.fn(),
     exportOp: vi.fn(),
     payout: vi.fn(),
+    moveMember: vi.fn(),
   },
   handleApiError: vi.fn(),
   showSuccess: vi.fn(),
@@ -117,7 +118,13 @@ describe('Dkp page', () => {
     dkpApi.getOp.mockResolvedValue({
       id: 5, name: 'Escort', status: 'ended', leader_id: '1', leader_name: 'Lead', channel_ids: ['10'],
       started_at: 1, ended_at: 2, pool_id: 0, pool_name: 'Main', rules: [], checks: [],
-      squads: [{ id: 1, name: 'Alpha', slots: 2, channel_id: null, members: [{ user_id: '1', name: 'Lead' }] }],
+      squads: [
+        { id: 1, name: 'Alpha', slots: 2, channel_id: null, members: [{ user_id: '1', name: 'Lead' }] },
+        {
+          id: 2, name: 'Polaris', slots: 3, kind: 'ship', seats: ['Pilot', 'Gunner', 'Gunner'], channel_id: null,
+          members: [{ user_id: '2', name: 'Ace', seat: 'Gunner' }],
+        },
+      ],
       report: [{ user_id: '1', name: 'Lead', minutes: 60, attended: true, ready_count: 1, trap_presses: 0, ignored: 0, in_game: true, items: [{ label: 'Attendance', amount: 10 }], total: 10 }],
     });
     dkpApi.payout.mockResolvedValue({ success: true, status: 'paid', entries: 1, total: 10 });
@@ -127,9 +134,47 @@ describe('Dkp page', () => {
     fireEvent.click(await screen.findByText('#5 Escort'));
     expect(await screen.findByText('Alpha')).toBeInTheDocument();
     expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('🚀 Polaris')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Bench')).not.toBeInTheDocument();
+    expect(screen.getByText('Pilot (open)')).toBeInTheDocument();
+    expect(screen.getByText('Gunner (open)')).toBeInTheDocument();
     fireEvent.click(await screen.findByText('Confirm payout (+10)'));
 
     await waitFor(() => expect(dkpApi.payout).toHaveBeenCalledWith(5, 'confirm'));
     expect(showSuccess).toHaveBeenCalledWith('Paid 1 member(s), +10 DKP');
+  });
+
+  it('drags a member from the bench into a ship seat', async () => {
+    const ship = {
+      id: 2, name: 'Bravo', ship: 'Polaris', slots: 2, kind: 'ship', seats: ['Pilot', 'Gunner'],
+      channel_id: null, members: [],
+    };
+    dkpApi.getOps.mockResolvedValue([
+      { id: 6, name: 'Patrol', status: 'live', leader_id: '1', channel_ids: ['10'], started_at: 1, ended_at: null, pool_id: 0, pool_name: 'Main' },
+    ]);
+    dkpApi.getOp.mockResolvedValue({
+      id: 6, name: 'Patrol', status: 'live', leader_id: '1', leader_name: 'Lead', channel_ids: ['10'],
+      started_at: 1, ended_at: null, pool_id: 0, pool_name: 'Main', rules: [], checks: [], report: [],
+      squads: [ship], bench: [{ user_id: '3', name: 'Cass' }],
+    });
+    dkpApi.moveMember.mockResolvedValue({
+      success: true,
+      squads: [{ ...ship, members: [{ user_id: '3', name: 'Cass', seat: 'Gunner' }] }],
+      bench: [],
+    });
+    render(<Dkp />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Ops' }));
+    fireEvent.click(await screen.findByText('#6 Patrol'));
+    expect(await screen.findByText('🚀 Bravo · Polaris')).toBeInTheDocument();
+
+    const data = { getData: () => '3', setData: vi.fn() };
+    fireEvent.drop(screen.getByText('Gunner (open)'), { dataTransfer: data });
+
+    await waitFor(() => expect(dkpApi.moveMember).toHaveBeenCalledWith(6, '3', 2, 'Gunner'));
+    expect(await screen.findByText('Everyone is placed')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Move Cass'), { target: { value: 'bench' } });
+    await waitFor(() => expect(dkpApi.moveMember).toHaveBeenLastCalledWith(6, '3', null, null));
   });
 });

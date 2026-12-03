@@ -5,6 +5,12 @@ A template is a named list of squads with slot counts (for example
 op's squads. Each member can be in one squad per op; assigning them to
 another squad moves them. Squads can be tied to a voice channel so officers
 can move everyone into place with one command.
+
+A group can also be a ship crew: "Polaris [Pilot, Gunner x4, Engineer x2]"
+gives the ship one seat per role, and each crew member sits in a seat.
+Ships and plain squads mix freely in one op. Any group can also be put on
+a ship by name ("Alpha on Polaris:4"), so several squads can share one big
+ship.
 """
 
 from __future__ import annotations
@@ -12,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +33,17 @@ MAX_SQUAD_NAME = 32
 MAX_TEMPLATE_NAME = 50
 MAX_TEMPLATES = 25
 
+KIND_SQUAD = "squad"
+KIND_SHIP = "ship"
+DEFAULT_SEAT = "Crew"
+MAX_ROLE_NAME = 24
+
 _SPEC_PART = re.compile(r"^(?P<name>.+?)\s*[:=]?\s*(?P<slots>\d+)$")
+_SHIP_PART = re.compile(
+    r"^(?P<name>.+?)\s*(?:[:=]?\s*(?P<slots>\d+))?\s*\[(?P<roles>[^\]]*)\]$"
+)
+_ON_SHIP = re.compile(r"\s+on\s+|\s*@\s*", re.IGNORECASE)
+_ROLE_PART = re.compile(r"^(?P<role>.+?)(?:\s*[x×*]\s*(?P<count>\d+))?$")
 
 
 class SquadError(Exception):
@@ -35,8 +52,16 @@ class SquadError(Exception):
 
 @dataclass(slots=True, frozen=True)
 class SquadSpec:
+    """A squad (``roles`` empty) or a ship whose seats are ``roles``."""
+
     name: str
     slots: int
+    roles: tuple[str, ...] = ()
+    ship: str | None = None
+
+    @property
+    def kind(self) -> str:
+        return KIND_SHIP if self.roles else KIND_SQUAD
 
 
 @dataclass(slots=True)
@@ -48,6 +73,22 @@ class Squad:
     channel_id: int | None
     position: int
     members: list[int] = field(default_factory=list)
+    roles: tuple[str, ...] = ()
+    seats: dict[int, str] = field(default_factory=dict)
+    ship: str | None = None
+
+    @property
+    def label(self) -> str:
+        """The name, plus " · <ship>" for a squad on a ship."""
+        return f"{self.name} · {self.ship}" if self.ship else self.name
+
+    @property
+    def is_ship(self) -> bool:
+        return bool(self.roles)
+
+    @property
+    def kind(self) -> str:
+        return KIND_SHIP if self.roles else KIND_SQUAD
 
     @property
     def full(self) -> bool:
@@ -56,6 +97,20 @@ class Squad:
     @property
     def free(self) -> int:
         return max(self.slots - len(self.members), 0)
+
+    def open_seats(self) -> dict[str, int]:
+        """Free seats per role, in the ship's seat order (empty for squads)."""
+        taken = Counter(self.seats.get(u) for u in self.members)
+        free: dict[str, int] = {}
+        for role, total in Counter(self.roles).items():
+            left = total - taken.get(role, 0)
+            if left > 0:
+                free[role] = left
+        return free
+
+    def match_role(self, text: str) -> str | None:
+        wanted = " ".join(text.split()).casefold()
+        return next((r for r in self.roles if r.casefold() == wanted), None)
 
 
 @dataclass(slots=True, frozen=True)
@@ -71,17 +126,97 @@ class Template:
 # ---------------------------------------------------------------------------
 
 
-def parse_spec(text: str) -> list[SquadSpec]:
-    """Parse "Alpha:4, Bravo 4, Medics:2" into squad specs.
+def _split_parts(text: str) -> list[str]:
+    """Split on commas, semicolons and newlines that aren't inside [...]."""
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for char in text:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(depth - 1, 0)
+        if char in ",;\n" and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return [p.strip() for p in parts if p.strip()]
 
-    Separators between name and count can be ``:``, ``=`` or a space.
-    Squads are separated by commas or semicolons.
+
+def parse_roles(name: str, text: str, slots: int | None) -> tuple[str, ...]:
+    """Expand "Pilot, Gunner x4" into one seat per role.
+
+    When ``slots`` is more than the roles listed, the rest are Crew seats.
+    """
+    seats: list[str] = []
+    for chunk in (c.strip() for c in text.split(",")):
+        if not chunk:
+            continue
+        match = _ROLE_PART.match(chunk)
+        assert match is not None  # the pattern matches any non-empty text
+        role = " ".join(match.group("role").split())
+        count = int(match.group("count") or 1)
+        if len(role) > MAX_ROLE_NAME:
+            raise SquadError(
+                f"{name}: seat names must be up to {MAX_ROLE_NAME} characters."
+            )
+        if count < 1:
+            raise SquadError(f"{name}: {role} needs at least 1 seat.")
+        existing = next((r for r in seats if r.casefold() == role.casefold()), role)
+        seats.extend([existing] * count)
+    if slots is not None:
+        if slots < len(seats):
+            raise SquadError(f"{name} lists {len(seats)} seats but only {slots} slots.")
+        seats.extend([DEFAULT_SEAT] * (slots - len(seats)))
+    if not seats:
+        raise SquadError(f'{name}: list its seats, like "{name} [Pilot, Gunner x2]".')
+    return tuple(seats)
+
+
+def _split_ship(raw: str) -> tuple[str, str | None]:
+    """ "Alpha on Polaris" -> ("Alpha", "Polaris")."""
+    name = " ".join(raw.split()).strip(":=")
+    pieces = _ON_SHIP.split(name, maxsplit=1)
+    if len(pieces) == 2 and pieces[0].strip() and pieces[1].strip():
+        ship = pieces[1].strip()
+        if len(ship) > MAX_SQUAD_NAME:
+            raise SquadError(f"Ship names must be up to {MAX_SQUAD_NAME} characters.")
+        return pieces[0].strip(), ship
+    return name, None
+
+
+def _parse_part(part: str) -> SquadSpec:
+    seated = _SHIP_PART.match(part)
+    if seated is not None:
+        name, ship = _split_ship(seated.group("name"))
+        slots = int(seated.group("slots")) if seated.group("slots") else None
+        roles = parse_roles(name or part, seated.group("roles"), slots)
+        return SquadSpec(name, len(roles), roles, ship)
+    match = _SPEC_PART.match(part)
+    if match is None:
+        raise SquadError(
+            f'"{part}" needs a slot count, like "{part}:4", '
+            f'or seats, like "{part} [Pilot, Gunner x2]".'
+        )
+    name, ship = _split_ship(match.group("name"))
+    return SquadSpec(name, int(match.group("slots")), ship=ship)
+
+
+def parse_spec(text: str) -> list[SquadSpec]:
+    """Parse "Alpha:4, Bravo 4, Polaris [Pilot, Gunner x4]" into specs.
+
+    Squads: separators between name and count can be ``:``, ``=`` or a
+    space. Ships: seats in brackets, "Role xN" for several of one role; an
+    optional count before the brackets pads the rest with Crew seats.
+    Groups are separated by commas, semicolons or new lines.
 
     Raises:
         SquadError: Empty, malformed, too many squads, bad slots or
             duplicate names.
     """
-    parts = [p.strip() for p in re.split(r"[,;\n]", text) if p.strip()]
+    parts = _split_parts(text)
     if not parts:
         raise SquadError('List squads like "Alpha:4, Bravo:4, Medics:2".')
     if len(parts) > MAX_SQUADS:
@@ -89,11 +224,8 @@ def parse_spec(text: str) -> list[SquadSpec]:
     specs: list[SquadSpec] = []
     seen: set[str] = set()
     for part in parts:
-        match = _SPEC_PART.match(part)
-        if match is None:
-            raise SquadError(f'"{part}" needs a slot count, like "{part}:4".')
-        name = " ".join(match.group("name").split()).strip(":=")
-        slots = int(match.group("slots"))
+        spec = _parse_part(part)
+        name, slots = spec.name, spec.slots
         if not name or len(name) > MAX_SQUAD_NAME:
             raise SquadError(f"Squad names must be 1 to {MAX_SQUAD_NAME} characters.")
         if not 1 <= slots <= MAX_SLOTS:
@@ -101,12 +233,28 @@ def parse_spec(text: str) -> list[SquadSpec]:
         if name.casefold() in seen:
             raise SquadError(f'Squad "{name}" is listed twice.')
         seen.add(name.casefold())
-        specs.append(SquadSpec(name, slots))
+        specs.append(spec)
     return specs
 
 
+def format_roles(roles: tuple[str, ...] | list[str]) -> str:
+    """A seat list as "Pilot, Gunner x4" (keeps first-seen order)."""
+    return ", ".join(
+        f"{role} x{count}" if count > 1 else role
+        for role, count in Counter(roles).items()
+    )
+
+
 def format_spec(specs: list[SquadSpec] | tuple[SquadSpec, ...]) -> str:
-    return ", ".join(f"{s.name}:{s.slots}" for s in specs)
+    def one(spec: SquadSpec) -> str:
+        name = f"{spec.name} on {spec.ship}" if spec.ship else spec.name
+        return (
+            f"{name} [{format_roles(spec.roles)}]"
+            if spec.roles
+            else f"{name}:{spec.slots}"
+        )
+
+    return ", ".join(one(s) for s in specs)
 
 
 def move_plan(
@@ -140,7 +288,15 @@ def _template_from_row(row: Any) -> Template:
         id=int(row[0]),
         guild_id=int(row[1]),
         name=str(row[2]),
-        squads=tuple(SquadSpec(str(s["name"]), int(s["slots"])) for s in raw),
+        squads=tuple(
+            SquadSpec(
+                str(s["name"]),
+                int(s["slots"]),
+                tuple(s.get("roles") or ()),
+                s.get("ship") or None,
+            )
+            for s in raw
+        ),
     )
 
 
@@ -153,7 +309,17 @@ async def save_template(
         raise SquadError(f"Template names must be 1 to {MAX_TEMPLATE_NAME} characters.")
     if not specs:
         raise SquadError("A template needs at least one squad.")
-    payload = json.dumps([{"name": s.name, "slots": s.slots} for s in specs])
+    payload = json.dumps(
+        [
+            {
+                "name": s.name,
+                "slots": s.slots,
+                **({"roles": list(s.roles)} if s.roles else {}),
+                **({"ship": s.ship} if s.ship else {}),
+            }
+            for s in specs
+        ]
+    )
     async with Database.get_connection() as db:
         await db.execute("BEGIN IMMEDIATE")
         try:
@@ -261,15 +427,35 @@ async def set_squads(op_id: int, specs: list[SquadSpec]) -> list[Squad]:
                             f"members; remove some before cutting it to {spec.slots}."
                         )
                     await db.execute(
-                        "UPDATE op_squads SET name = ?, slots = ?, position = ? WHERE id = ?",
-                        (spec.name, spec.slots, position, existing.id),
+                        "UPDATE op_squads SET name = ?, slots = ?, position = ?, "
+                        "kind = ?, roles_json = ?, ship = ? WHERE id = ?",
+                        (
+                            spec.name,
+                            spec.slots,
+                            position,
+                            spec.kind,
+                            _roles_json(spec.roles),
+                            spec.ship,
+                            existing.id,
+                        ),
                     )
                     keep.add(existing.id)
+                    existing.roles = spec.roles
+                    await _reseat(db, existing)
                 else:
                     await db.execute(
-                        "INSERT INTO op_squads (op_id, name, slots, position) "
-                        "VALUES (?, ?, ?, ?)",
-                        (op_id, spec.name, spec.slots, position),
+                        "INSERT INTO op_squads "
+                        "(op_id, name, slots, position, kind, roles_json, ship) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            op_id,
+                            spec.name,
+                            spec.slots,
+                            position,
+                            spec.kind,
+                            _roles_json(spec.roles),
+                            spec.ship,
+                        ),
                     )
             for squad in current:
                 if squad.id not in keep:
@@ -284,9 +470,47 @@ async def set_squads(op_id: int, specs: list[SquadSpec]) -> list[Squad]:
     return await list_squads(op_id)
 
 
+def _roles_json(roles: tuple[str, ...]) -> str | None:
+    return json.dumps(list(roles)) if roles else None
+
+
+async def _reseat(db: Any, squad: Squad) -> None:
+    """Fit a kept group's members to its (possibly new) seats.
+
+    Members keep their seat while that role still has room; the rest take
+    the first free seats in order. Plain squads clear seats.
+    """
+    if not squad.roles:
+        await db.execute(
+            "UPDATE op_squad_members SET role = NULL WHERE squad_id = ?", (squad.id,)
+        )
+        squad.seats = {}
+        return
+    room = Counter(squad.roles)
+    seats: dict[int, str] = {}
+    for user_id in squad.members:
+        role = squad.match_role(squad.seats.get(user_id) or "")
+        if role is not None and room[role] > 0:
+            seats[user_id] = role
+            room[role] -= 1
+    for user_id in squad.members:
+        if user_id in seats:
+            continue
+        role = next(r for r in squad.roles if room[r] > 0)
+        seats[user_id] = role
+        room[role] -= 1
+    for user_id, role in seats.items():
+        await db.execute(
+            "UPDATE op_squad_members SET role = ? WHERE squad_id = ? AND user_id = ?",
+            (role, squad.id, user_id),
+        )
+    squad.seats = seats
+
+
 async def _load_squads(db: Any, op_id: int) -> list[Squad]:
     cursor = await db.execute(
-        "SELECT id, op_id, name, slots, channel_id, position FROM op_squads "
+        "SELECT id, op_id, name, slots, channel_id, position, roles_json, ship "
+        "FROM op_squads "
         "WHERE op_id = ? ORDER BY position, id",
         (op_id,),
     )
@@ -298,19 +522,23 @@ async def _load_squads(db: Any, op_id: int) -> list[Squad]:
             slots=int(r[3]),
             channel_id=int(r[4]) if r[4] is not None else None,
             position=int(r[5]),
+            roles=tuple(json.loads(r[6])) if r[6] else (),
+            ship=str(r[7]) if r[7] else None,
         )
         for r in await cursor.fetchall()
     ]
     by_id = {s.id: s for s in squads}
     cursor = await db.execute(
-        "SELECT squad_id, user_id FROM op_squad_members WHERE op_id = ? "
+        "SELECT squad_id, user_id, role FROM op_squad_members WHERE op_id = ? "
         "ORDER BY assigned_at, user_id",
         (op_id,),
     )
-    for squad_id, user_id in await cursor.fetchall():
+    for squad_id, user_id, role in await cursor.fetchall():
         squad = by_id.get(int(squad_id))
         if squad is not None:
             squad.members.append(int(user_id))
+            if squad.roles and role:
+                squad.seats[int(user_id)] = str(role)
     return squads
 
 
@@ -325,7 +553,7 @@ def find_squad(squads: list[Squad], name: str) -> Squad:
         if squad.name.casefold() == wanted:
             return squad
     names = ", ".join(s.name for s in squads) or "none yet"
-    raise SquadError(f'No squad called "{name}". Squads: {names}.')
+    raise SquadError(f'No squad or ship called "{name}". Groups: {names}.')
 
 
 async def assign(
@@ -334,14 +562,19 @@ async def assign(
     user_ids: list[int],
     actor_id: int,
     *,
+    role: str | None = None,
     now: int | None = None,
 ) -> list[int]:
-    """Put members in a squad, moving them out of any other squad.
+    """Put members in a squad or ship, moving them out of any other group.
 
-    Members already in the squad are left alone. Returns the IDs added.
+    On a ship each member takes a seat: ``role`` picks it (members already
+    aboard switch seats), otherwise they get the first free seats. Members
+    already in the group with no new seat asked are left alone. Returns the
+    IDs added or moved to a new seat.
 
     Raises:
-        SquadError: Unknown squad, or not enough free slots for everyone.
+        SquadError: Unknown squad, unknown seat, or not enough free slots
+            or seats for everyone.
     """
     when = now if now is not None else int(time.time())
     unique = list(dict.fromkeys(user_ids))
@@ -358,23 +591,59 @@ async def assign(
                     f"{target.name} has {target.free} free slot(s) of {target.slots}; "
                     f"can't add {len(adding)}."
                 )
-            for user_id in adding:
+            seats = _pick_seats(target, unique, adding, role)
+            changed = [u for u in unique if u in adding or u in seats]
+            for user_id in changed:
                 await db.execute(
                     """
-                    INSERT INTO op_squad_members (op_id, squad_id, user_id, assigned_by, assigned_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO op_squad_members
+                        (op_id, squad_id, user_id, assigned_by, assigned_at, role)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(op_id, user_id) DO UPDATE SET
                         squad_id = excluded.squad_id,
                         assigned_by = excluded.assigned_by,
-                        assigned_at = excluded.assigned_at
+                        assigned_at = excluded.assigned_at,
+                        role = excluded.role
                     """,
-                    (op_id, squad_id, user_id, actor_id, when),
+                    (op_id, squad_id, user_id, actor_id, when, seats.get(user_id)),
                 )
             await db.commit()
         except Exception:
             await db.rollback()
             raise
-    return adding
+    return changed
+
+
+def _pick_seats(
+    target: Squad, unique: list[int], adding: list[int], role: str | None
+) -> dict[int, str]:
+    """Seats for members joining (or switching seats on) a ship."""
+    if not target.roles:
+        if role:
+            raise SquadError(
+                f"{target.name} is a squad, not a ship, so it has no seats."
+            )
+        return {}
+    free = target.open_seats()
+    if role is None:
+        seats: dict[int, str] = {}
+        for user_id in adding:
+            pick = next(r for r, n in free.items() if n > 0)
+            seats[user_id] = pick
+            free[pick] -= 1
+        return seats
+    wanted = target.match_role(role)
+    if wanted is None:
+        raise SquadError(
+            f'{target.name} has no "{role}" seat. Seats: {format_roles(target.roles)}.'
+        )
+    moving = [u for u in unique if target.seats.get(u) != wanted]
+    if len(moving) > free.get(wanted, 0):
+        raise SquadError(
+            f"{target.name} has {free.get(wanted, 0)} free {wanted} seat(s); "
+            f"can't seat {len(moving)}."
+        )
+    return dict.fromkeys(moving, wanted)
 
 
 async def set_members(
@@ -416,6 +685,47 @@ async def set_channel(op_id: int, squad_id: int, channel_id: int | None) -> None
         cursor = await db.execute(
             "UPDATE op_squads SET channel_id = ? WHERE id = ? AND op_id = ?",
             (channel_id, squad_id, op_id),
+        )
+        await db.commit()
+        if not cursor.rowcount:
+            raise SquadError("That squad no longer exists.")
+
+
+async def rename_squad(op_id: int, squad_id: int, new_name: str) -> Squad:
+    """Rename one of an op's squads or ships.
+
+    Raises:
+        SquadError: Bad or duplicate name, or unknown squad.
+    """
+    name, ship = _split_ship(new_name)
+    if not name or len(name) > MAX_SQUAD_NAME:
+        raise SquadError(f"Squad names must be 1 to {MAX_SQUAD_NAME} characters.")
+    squads = await list_squads(op_id)
+    target = next((s for s in squads if s.id == squad_id), None)
+    if target is None:
+        raise SquadError("That squad no longer exists.")
+    if any(s.id != squad_id and s.name.casefold() == name.casefold() for s in squads):
+        raise SquadError(f'There is already a squad called "{name}".')
+    async with Database.get_connection() as db:
+        await db.execute(
+            "UPDATE op_squads SET name = ?, ship = COALESCE(?, ship) WHERE id = ?",
+            (name, ship, squad_id),
+        )
+        await db.commit()
+    target.name = name
+    target.ship = ship or target.ship
+    return target
+
+
+async def set_ship(op_id: int, squad_id: int, ship: str | None) -> None:
+    """Put a squad on a ship by name, or take it off (``None``)."""
+    cleaned = " ".join(ship.split()) if ship else None
+    if cleaned is not None and len(cleaned) > MAX_SQUAD_NAME:
+        raise SquadError(f"Ship names must be up to {MAX_SQUAD_NAME} characters.")
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            "UPDATE op_squads SET ship = ? WHERE id = ? AND op_id = ?",
+            (cleaned or None, squad_id, op_id),
         )
         await db.commit()
         if not cursor.rowcount:

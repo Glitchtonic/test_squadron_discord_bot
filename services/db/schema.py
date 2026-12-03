@@ -1035,6 +1035,12 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         )
         """
     )
+    # Ships: a group with named seats; members sit in one seat
+    await _ensure_column(db, "op_squads", "kind", "TEXT NOT NULL DEFAULT 'squad'")
+    await _ensure_column(db, "op_squads", "roles_json", "TEXT")
+    await _ensure_column(db, "op_squad_members", "role", "TEXT")
+    # A squad can sit on a named ship ("Alpha on Polaris")
+    await _ensure_column(db, "op_squads", "ship", "TEXT")
     # Where the op's roster card was posted, so it can be refreshed
     await _ensure_column(db, "ops", "roster_channel_id", "INTEGER")
     await _ensure_column(db, "ops", "roster_message_id", "INTEGER")

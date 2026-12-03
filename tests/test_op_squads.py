@@ -65,6 +65,35 @@ def test_parse_spec_rejects_bad_input(text: str, message: str) -> None:
         op_squads.parse_spec(text)
 
 
+def test_parse_spec_ships_with_seats() -> None:
+    specs = op_squads.parse_spec(
+        "Polaris [Pilot, Gunner x2, Engineer], Alpha:4; Cutty:3 [Pilot]"
+    )
+    assert specs[0] == SquadSpec(
+        "Polaris", 4, ("Pilot", "Gunner", "Gunner", "Engineer")
+    )
+    assert specs[0].kind == "ship" and specs[1].kind == "squad"
+    assert specs[2].roles == ("Pilot", "Crew", "Crew")
+    assert (
+        op_squads.format_spec(specs)
+        == "Polaris [Pilot, Gunner x2, Engineer], Alpha:4, Cutty [Pilot, Crew x2]"
+    )
+    assert op_squads.parse_spec(op_squads.format_spec(specs)) == specs
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("Polaris []", "list its seats"),
+        ("Cutty:1 [Pilot, Gunner]", "only 1 slots"),
+        ("Polaris [Gunner x0]", "at least 1 seat"),
+    ],
+)
+def test_parse_spec_rejects_bad_ships(text: str, message: str) -> None:
+    with pytest.raises(SquadError, match=message):
+        op_squads.parse_spec(text)
+
+
 def test_move_plan_only_moves_connected_members() -> None:
     squads = [
         Squad(1, 1, "A", 4, 100, 0, [1, 2, 3]),
@@ -76,7 +105,10 @@ def test_move_plan_only_moves_connected_members() -> None:
 
 def test_roster_embed_shows_slots_and_channels() -> None:
     op = SimpleNamespace(id=7, name="Escort")
-    squads = [Squad(1, 7, "Alpha", 2, 55, 0, [1, 2]), Squad(2, 7, "Bravo", 3, None, 1, [3])]
+    squads = [
+        Squad(1, 7, "Alpha", 2, 55, 0, [1, 2]),
+        Squad(2, 7, "Bravo", 3, None, 1, [3]),
+    ]
     embed = roster_embed(op, squads)  # type: ignore[arg-type]
     assert "3/5 slots filled" in (embed.description or "")
     assert embed.fields[0].name == "Alpha (2/2) · full"
@@ -111,7 +143,9 @@ async def test_templates_save_replace_and_resolve(temp_db) -> None:
 @pytest.mark.asyncio
 async def test_assign_respects_slots_and_moves_between_squads(temp_db) -> None:
     op = await _op()
-    alpha, bravo = await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:2, Bravo:1"))
+    alpha, bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:2, Bravo:1")
+    )
 
     assert await op_squads.assign(op.id, alpha.id, [1, 2], 9) == [1, 2]
     with pytest.raises(SquadError, match="0 free slot"):
@@ -130,7 +164,9 @@ async def test_assign_respects_slots_and_moves_between_squads(temp_db) -> None:
 @pytest.mark.asyncio
 async def test_set_members_replaces_a_squad(temp_db) -> None:
     op = await _op()
-    alpha, bravo = await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:3, Bravo:3"))
+    alpha, bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:3, Bravo:3")
+    )
     await op_squads.assign(op.id, alpha.id, [1, 2], 9)
     await op_squads.assign(op.id, bravo.id, [3], 9)
 
@@ -147,7 +183,9 @@ async def test_set_members_replaces_a_squad(temp_db) -> None:
 @pytest.mark.asyncio
 async def test_set_squads_keeps_members_of_kept_squads(temp_db) -> None:
     op = await _op()
-    alpha, bravo = await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:3, Bravo:3"))
+    alpha, bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:3, Bravo:3")
+    )
     await op_squads.assign(op.id, alpha.id, [1, 2], 9)
     await op_squads.assign(op.id, bravo.id, [3], 9)
     await op_squads.set_channel(op.id, alpha.id, 77)
@@ -155,11 +193,72 @@ async def test_set_squads_keeps_members_of_kept_squads(temp_db) -> None:
     with pytest.raises(SquadError, match="already has 2"):
         await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:1"))
 
-    squads = await op_squads.set_squads(op.id, op_squads.parse_spec("Charlie:2, alpha:5"))
+    squads = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Charlie:2, alpha:5")
+    )
     assert [(s.name, s.slots) for s in squads] == [("Charlie", 2), ("alpha", 5)]
     assert squads[1].members == [1, 2] and squads[1].channel_id == 77
     # Bravo was dropped, so member 3 is no longer in any squad
     assert all(3 not in s.members for s in squads)
+
+
+@pytest.mark.asyncio
+async def test_ship_seats(temp_db) -> None:
+    op = await _op()
+    (ship,) = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Polaris [Pilot, Gunner x2]")
+    )
+
+    await op_squads.assign(op.id, ship.id, [1], 9, role="gunner")
+    await op_squads.assign(op.id, ship.id, [2], 9)  # first free seat
+    (ship,) = await op_squads.list_squads(op.id)
+    assert ship.is_ship and ship.seats == {1: "Gunner", 2: "Pilot"}
+    assert ship.open_seats() == {"Gunner": 1}
+
+    with pytest.raises(SquadError, match='no "Medic" seat'):
+        await op_squads.assign(op.id, ship.id, [3], 9, role="Medic")
+    with pytest.raises(SquadError, match="0 free Pilot"):
+        await op_squads.assign(op.id, ship.id, [3], 9, role="Pilot")
+    # Switching seats aboard the same ship
+    assert await op_squads.assign(op.id, ship.id, [2], 9, role="Gunner") == [2]
+    (ship,) = await op_squads.list_squads(op.id)
+    assert ship.open_seats() == {"Pilot": 1}
+
+
+@pytest.mark.asyncio
+async def test_resizing_a_ship_reseats_its_crew(temp_db) -> None:
+    op = await _op()
+    (ship,) = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Polaris [Pilot, Gunner x2]")
+    )
+    await op_squads.assign(op.id, ship.id, [1], 9, role="Pilot")
+    await op_squads.assign(op.id, ship.id, [2, 3], 9, role="Gunner")
+
+    (ship,) = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Polaris [Pilot, Gunner, Engineer]")
+    )
+    assert ship.seats == {1: "Pilot", 2: "Gunner", 3: "Engineer"}
+    (squad,) = await op_squads.set_squads(op.id, op_squads.parse_spec("Polaris:3"))
+    assert not squad.is_ship and squad.seats == {} and squad.members == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_ship_template_round_trip(temp_db) -> None:
+    specs = op_squads.parse_spec("Polaris [Pilot, Gunner x2], Alpha:2")
+    await op_squads.save_template(GUILD, "Fleet", specs, 1)
+    loaded, used = await op_squads.resolve_specs(GUILD, "fleet")
+    assert used == "Fleet" and loaded == specs
+
+
+def test_roster_embed_lists_seats() -> None:
+    op = SimpleNamespace(id=7, name="Escort")
+    ship = Squad(
+        1, 7, "Polaris", 3, None, 0, [5], ("Pilot", "Gunner", "Gunner"), {5: "Gunner"}
+    )
+    embed = roster_embed(op, [ship])  # type: ignore[arg-type]
+    assert embed.fields[0].name == "🚀 Polaris (1/3)"
+    assert "Gunner: <@5>" in embed.fields[0].value
+    assert "*Open: Pilot, Gunner*" in embed.fields[0].value
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +333,7 @@ async def test_assign_command_and_full_squad(temp_db, cog: SquadsCog) -> None:
 
     ix = _interaction(_member(9))
     await group.assign.callback(group, ix, _member(6), "Zulu", None)  # type: ignore[arg-type]
-    assert 'No squad called "Zulu"' in _last(ix)["content"]
+    assert 'No squad or ship called "Zulu"' in _last(ix)["content"]
 
 
 @pytest.mark.asyncio
@@ -257,6 +356,33 @@ async def test_join_and_leave_buttons(temp_db, cog: SquadsCog) -> None:
     await cog.handle_roster_button(ix, op.id, "leave")  # type: ignore[arg-type]
     assert "left your squad" in _last(ix)["content"]
     assert (await op_squads.list_squads(op.id))[0].members == []
+
+
+@pytest.mark.asyncio
+async def test_join_picker_offers_ship_seats(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    ship, squad = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Polaris [Pilot, Gunner x2], Alpha:1")
+    )
+    ix = _interaction(_member(5))
+    await cog.handle_roster_button(ix, op.id, "join")  # type: ignore[arg-type]
+    view = _last(ix)["view"]
+    assert [o.value for o in view.select.options] == [
+        f"{ship.id}:Pilot",
+        f"{ship.id}:Gunner",
+        str(squad.id),
+    ]
+    assert view.select.options[1].label == "🚀 Polaris · Gunner (2 open)"
+
+
+@pytest.mark.asyncio
+async def test_assign_command_with_seat(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    await op_squads.set_squads(op.id, op_squads.parse_spec("Polaris [Pilot, Gunner]"))
+    group = cog.group
+    ix = _interaction(_member(9))
+    await group.assign.callback(group, ix, _member(5), "polaris", "gunner", None)  # type: ignore[arg-type]
+    assert "is in **Polaris** as **Gunner**" in _last(ix)["content"]
 
 
 @pytest.mark.asyncio
@@ -288,3 +414,54 @@ def test_roster_button_custom_id_round_trip() -> None:
     button = RosterButton(12, "manage")
     assert button.item.custom_id == "ops:sq:12:manage"
     assert RosterButton.__discord_ui_compiled_template__.fullmatch("ops:sq:12:join")
+
+
+def test_parse_spec_squads_on_ships() -> None:
+    specs = op_squads.parse_spec(
+        "Alpha on Polaris:4, Bravo @ Polaris [Pilot, Gunner x2], Hold on:2"
+    )
+    assert specs[0] == SquadSpec("Alpha", 4, ship="Polaris")
+    assert specs[1].ship == "Polaris" and specs[1].roles == (
+        "Pilot",
+        "Gunner",
+        "Gunner",
+    )
+    assert specs[2] == SquadSpec("Hold on", 2)
+    assert op_squads.format_spec(specs[:2]) == (
+        "Alpha on Polaris:4, Bravo on Polaris [Pilot, Gunner x2]"
+    )
+
+
+@pytest.mark.asyncio
+async def test_rename_and_put_on_ship(temp_db) -> None:
+    op = await _op()
+    alpha, _bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:2, Bravo:2")
+    )
+    renamed = await op_squads.rename_squad(op.id, alpha.id, "Red Team on Polaris")
+    assert renamed.label == "Red Team · Polaris"
+    with pytest.raises(SquadError, match="already a squad"):
+        await op_squads.rename_squad(op.id, alpha.id, "bravo")
+    await op_squads.set_ship(op.id, alpha.id, None)
+    squads = await op_squads.list_squads(op.id)
+    assert squads[0].name == "Red Team" and squads[0].ship is None
+    # set_squads keeps the ship from the spec
+    squads = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Red Team on Idris:3")
+    )
+    assert squads[0].label == "Red Team · Idris"
+
+
+@pytest.mark.asyncio
+async def test_rename_and_ship_commands(temp_db, cog: SquadsCog) -> None:
+    op = await _op()
+    await op_squads.set_squads(op.id, op_squads.parse_spec("Alpha:2"))
+    group = cog.group
+    ix = _interaction(_member(9))
+    await group.rename.callback(group, ix, "alpha", "Red Team", None)  # type: ignore[arg-type]
+    assert "is now **Red Team**" in _last(ix)["content"]
+    ix = _interaction(_member(9))
+    await group.ship.callback(group, ix, "red team", "Polaris", None)  # type: ignore[arg-type]
+    assert "is on **Polaris**" in _last(ix)["content"]
+    embed = roster_embed(op, await op_squads.list_squads(op.id))
+    assert embed.fields[0].name.startswith("🚀 Red Team · Polaris (0/2)")

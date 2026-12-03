@@ -100,6 +100,9 @@ class InternalAPIServer:
             "/guilds/{guild_id}/bulk-recheck/summary", self.post_bulk_recheck_summary
         )
         self.app.router.add_post("/guilds/{guild_id}/leave", self.leave_guild)
+        self.app.router.add_post(
+            "/guilds/{guild_id}/ops/{op_id}/roster/refresh", self.refresh_op_roster
+        )
         self.app.router.add_get("/bot-owner-ids", self.get_bot_owner_ids)
 
         # Metrics endpoints
@@ -709,6 +712,32 @@ class InternalAPIServer:
             )
 
         return web.json_response({"guilds": guilds})
+
+    async def refresh_op_roster(self, request: web.Request) -> web.Response:
+        """
+        Re-render an op's squad roster card in Discord after a dashboard edit.
+
+        Path: POST /guilds/{guild_id}/ops/{op_id}/roster/refresh
+        Headers: Authorization: Bearer <api_key>
+        """
+        if not self._check_auth(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        if not self.bot:
+            return web.json_response({"error": "Bot unavailable"}, status=503)
+        try:
+            guild_id = int(request.match_info["guild_id"])
+            op_id = int(request.match_info["op_id"])
+        except (KeyError, ValueError):
+            return web.json_response({"error": "Invalid ID"}, status=400)
+
+        from services import ops_service
+
+        op = await ops_service.get_op(op_id, guild_id)
+        cog = self.bot.get_cog("SquadsCog")
+        if op is None or cog is None:
+            return web.json_response({"refreshed": False})
+        await cog.refresh_roster(op)  # type: ignore[attr-defined]
+        return web.json_response({"refreshed": True})
 
     async def leave_guild(self, request: web.Request) -> web.Response:
         """
