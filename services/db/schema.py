@@ -786,13 +786,13 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     )
 
     # DKP auction house: items listed by officers, bid on with DKP.
-    # pool_id is NULL for the guild-wide balance; reserved for per-group pools.
+    # pool_id 0 is the Main pool (guild-wide balance); other ids are per-group pools.
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS dkp_auctions (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             guild_id        INTEGER NOT NULL,
-            pool_id         INTEGER DEFAULT NULL,
+            pool_id         INTEGER NOT NULL DEFAULT 0,
             item_name       TEXT    NOT NULL,
             description     TEXT    NOT NULL DEFAULT '',
             min_bid         INTEGER NOT NULL,

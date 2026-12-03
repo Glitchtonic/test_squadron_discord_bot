@@ -325,7 +325,7 @@ def test_embed_states() -> None:
     base = {
         "id": 7,
         "guild_id": GUILD_ID,
-        "pool_id": None,
+        "pool_id": 0,
         "item_name": "Loot",
         "description": "",
         "min_bid": 10,

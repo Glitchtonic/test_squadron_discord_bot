@@ -15,9 +15,10 @@ Model (open ascending auction with soft holds):
   bidder who can pay wins at their own bid.
 
 AI Notes:
-    ``pool_id`` is NULL today (guild-wide balance). It is reserved for the
-    planned per-group DKP pools: committed-points checks already filter on
-    it, so a pool-aware ``dkp_service`` only needs to pass it through.
+    ``pool_id`` 0 is the Main pool (guild-wide balance), matching the planned
+    per-group DKP pools. Held-points checks already filter on it, so a
+    pool-aware ``dkp_service`` only needs the balance read and ledger write
+    to pass it through.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ MAX_DESCRIPTION_LENGTH = 500
 MIN_DURATION_SECONDS = 60
 MAX_DURATION_SECONDS = 14 * 24 * 3600
 SNIPE_WINDOW = 120
+MAIN_POOL_ID = 0  # same id dkp_service uses once pools land
 
 STATUS_OPEN = "open"
 STATUS_SOLD = "sold"
@@ -65,7 +67,7 @@ class Auction:
 
     id: int
     guild_id: int
-    pool_id: int | None
+    pool_id: int
     item_name: str
     description: str
     min_bid: int
@@ -123,7 +125,7 @@ def _row_to_auction(row: tuple[Any, ...]) -> Auction:
     return Auction(
         id=int(row[0]),
         guild_id=int(row[1]),
-        pool_id=None if row[2] is None else int(row[2]),
+        pool_id=int(row[2] or 0),
         item_name=str(row[3]),
         description=str(row[4] or ""),
         min_bid=int(row[5]),
@@ -206,7 +208,7 @@ async def _high_bid(db: aiosqlite.Connection, auction_id: int) -> Bid | None:
 async def _committed(
     db: aiosqlite.Connection,
     guild_id: int,
-    pool_id: int | None,
+    pool_id: int,
     user_id: int,
     exclude_auction_id: int | None = None,
 ) -> int:
@@ -219,7 +221,7 @@ async def _committed(
             SELECT id FROM dkp_auction_bids
             WHERE auction_id = a.id ORDER BY amount DESC, id ASC LIMIT 1
         )
-        WHERE a.guild_id = ? AND a.pool_id IS ? AND a.status = 'open'
+        WHERE a.guild_id = ? AND a.pool_id = ? AND a.status = 'open'
           AND b.user_id = ? AND a.id IS NOT ?
         """,
         (guild_id, pool_id, user_id, exclude_auction_id),
@@ -247,7 +249,7 @@ async def create_auction(
     duration_seconds: int,
     created_by: int,
     channel_id: int | None = None,
-    pool_id: int | None = None,
+    pool_id: int = MAIN_POOL_ID,
     now: int | None = None,
 ) -> Auction:
     """List a new item for auction.
@@ -378,7 +380,7 @@ async def get_high_bid(auction_id: int) -> Bid | None:
 
 
 async def get_available(
-    guild_id: int, user_id: int, pool_id: int | None = None
+    guild_id: int, user_id: int, pool_id: int = MAIN_POOL_ID
 ) -> tuple[int, int]:
     """Return ``(balance, committed)`` for a member.
 
