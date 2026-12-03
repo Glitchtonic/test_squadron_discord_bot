@@ -1513,8 +1513,17 @@ export interface OpCheckSummary {
   not_ready: number;
 }
 
+export interface OpSquad {
+  id: number;
+  name: string;
+  slots: number;
+  channel_id: string | null;
+  members: { user_id: string; name: string }[];
+}
+
 export interface OpDetail extends OpSummary {
   leader_name: string;
+  squads: OpSquad[];
   rules: DkpRule[];
   checks: OpCheckSummary[];
   report: OpReportRow[];

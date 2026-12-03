@@ -33,7 +33,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from helpers.audit import log_admin_action
-from services import dkp_jobs, dkp_pools, dkp_service, ops_rules, ops_service
+from services import dkp_jobs, dkp_pools, dkp_service, op_squads, ops_rules, ops_service
 from services.dkp_pools import Pool
 from services.dkp_service import DkpError
 from services.ops_rules import MODIFIERS, OpsRules
@@ -473,14 +473,29 @@ async def op_detail(
                 ),
             }
         )
+    squads = await op_squads.list_squads(op.id)
     names = await _names(
-        internal_api, guild_id, [r.user_id for r in reports] + [op.leader_id]
+        internal_api,
+        guild_id,
+        [r.user_id for r in reports]
+        + [op.leader_id]
+        + [u for s in squads for u in s.members],
     )
     pool_names = await dkp_pools.pool_names(guild_id)
     payload = _op_payload(op, pool_names)
     payload["leader_name"] = names[op.leader_id]
     payload["rules"] = _rules_payload(op.rules)
     payload["checks"] = check_rows
+    payload["squads"] = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "slots": s.slots,
+            "channel_id": str(s.channel_id) if s.channel_id else None,
+            "members": [{"user_id": str(u), "name": names[u]} for u in s.members],
+        }
+        for s in squads
+    ]
     payload["report"] = [
         {
             "user_id": str(r.user_id),

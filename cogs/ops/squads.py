@@ -1,0 +1,643 @@
+"""/squad commands and the roster card: squads with slots for an op.
+
+Flow: ``/op start`` -> ``/squad setup squads:"Alpha:4, Bravo:4"`` (or a
+saved template name) -> members press **Join a squad** on the roster card,
+or officers use **Manage roster** / ``/squad assign`` -> ``/squad move``
+sends everyone in voice to their squad's channel.
+
+AI Notes:
+    No ``from __future__ import annotations``: commands use
+    ``@require_permission_level``. Roster buttons are DynamicItems, so they
+    keep working after a restart. The pickers they open are ephemeral views
+    that only live for a few minutes and need no persistence.
+"""
+
+import re
+from typing import Any, ClassVar
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from helpers.decorators import require_permission_level
+from helpers.permissions_helper import PermissionLevel, get_permission_level
+from services import op_squads, ops_service
+from services.op_squads import Squad, SquadError
+from services.ops_service import Op
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+SQUAD_COLOR = 0x3BA55C
+NO_PINGS = discord.AllowedMentions.none()
+PICKER_TIMEOUT = 300
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
+    """One field per squad: filled slots, open slots and its voice channel."""
+    filled = sum(len(s.members) for s in squads)
+    slots = sum(s.slots for s in squads)
+    embed = discord.Embed(
+        title=f"🧭 Squads · Op #{op.id}: {op.name}",
+        description=f"{filled}/{slots} slots filled. Press **Join a squad** to sign up.",
+        color=SQUAD_COLOR,
+    )
+    for squad in squads:
+        lines = [f"<@{u}>" for u in squad.members]
+        if squad.free:
+            lines.append(f"*{squad.free} open*")
+        channel = f" · <#{squad.channel_id}>" if squad.channel_id else ""
+        embed.add_field(
+            name=f"{squad.name} ({len(squad.members)}/{squad.slots}){'' if not squad.full else ' · full'}",
+            value=("\n".join(lines) + channel)[:1024],
+            inline=True,
+        )
+    embed.set_footer(text="Officers: Manage roster · /squad assign · /squad move")
+    return embed
+
+
+def roster_view(op_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    for action in ("join", "leave", "manage"):
+        view.add_item(RosterButton(op_id, action))
+    return view
+
+
+def _cog(interaction: discord.Interaction) -> "SquadsCog | None":
+    get_cog = getattr(interaction.client, "get_cog", None)
+    cog = get_cog("SquadsCog") if get_cog else None
+    return cog if isinstance(cog, SquadsCog) else None
+
+
+class RosterButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"ops:sq:(?P<op>[0-9]+):(?P<action>join|leave|manage)",
+):
+    """Join / Leave / Manage roster buttons on a roster card."""
+
+    LABELS: ClassVar[dict[str, tuple[str, discord.ButtonStyle]]] = {
+        "join": ("Join a squad", discord.ButtonStyle.success),
+        "leave": ("Leave my squad", discord.ButtonStyle.secondary),
+        "manage": ("Manage roster", discord.ButtonStyle.primary),
+    }
+
+    def __init__(self, op_id: int, action: str) -> None:
+        label, style = self.LABELS[action]
+        super().__init__(
+            discord.ui.Button(
+                label=label, style=style, custom_id=f"ops:sq:{op_id}:{action}"
+            )
+        )
+        self.op_id = op_id
+        self.action = action
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+    ) -> "RosterButton":
+        return cls(int(match["op"]), match["action"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = _cog(interaction)
+        if cog is None:
+            await interaction.response.send_message(
+                "❌ Squads are not loaded right now.", ephemeral=True
+            )
+            return
+        await cog.handle_roster_button(interaction, self.op_id, self.action)
+
+
+# ---------------------------------------------------------------------------
+# Ephemeral pickers
+# ---------------------------------------------------------------------------
+
+
+def _squad_options(
+    squads: list[Squad], *, only_open: bool
+) -> list[discord.SelectOption]:
+    return [
+        discord.SelectOption(
+            label=f"{s.name} ({len(s.members)}/{s.slots})"[:100],
+            value=str(s.id),
+        )
+        for s in squads
+        if not (only_open and s.full)
+    ][:25]
+
+
+class JoinPicker(discord.ui.View):
+    """A member picks a squad with a free slot for themselves."""
+
+    def __init__(self, cog: "SquadsCog", op: Op, squads: list[Squad]) -> None:
+        super().__init__(timeout=PICKER_TIMEOUT)
+        self.cog = cog
+        self.op = op
+        select: discord.ui.Select[Any] = discord.ui.Select(
+            placeholder="Pick a squad", options=_squad_options(squads, only_open=True)
+        )
+        select.callback = self._picked  # type: ignore[method-assign]
+        self.select = select
+        self.add_item(select)
+
+    async def _picked(self, interaction: discord.Interaction) -> None:
+        squad_id = int(self.select.values[0])
+        try:
+            await op_squads.assign(
+                self.op.id, squad_id, [interaction.user.id], interaction.user.id
+            )
+        except SquadError as exc:
+            await interaction.response.edit_message(content=f"❌ {exc}", view=None)
+            return
+        squads = await op_squads.list_squads(self.op.id)
+        name = next((s.name for s in squads if s.id == squad_id), "the squad")
+        await interaction.response.edit_message(
+            content=f"✅ You're in **{name}**.", view=None
+        )
+        await self.cog.refresh_roster(self.op, squads)
+
+
+class ManagePicker(discord.ui.View):
+    """Officer picks a squad, then sets exactly who is in it."""
+
+    def __init__(self, cog: "SquadsCog", op: Op, squads: list[Squad]) -> None:
+        super().__init__(timeout=PICKER_TIMEOUT)
+        self.cog = cog
+        self.op = op
+        self.squads = {s.id: s for s in squads}
+        select: discord.ui.Select[Any] = discord.ui.Select(
+            placeholder="Which squad?", options=_squad_options(squads, only_open=False)
+        )
+        select.callback = self._squad_picked  # type: ignore[method-assign]
+        self.squad_select = select
+        self.add_item(select)
+
+    async def _squad_picked(self, interaction: discord.Interaction) -> None:
+        squad = self.squads[int(self.squad_select.values[0])]
+        guild = interaction.guild
+        defaults = [
+            m
+            for m in (guild.get_member(u) if guild else None for u in squad.members)
+            if m
+        ]
+        members: discord.ui.UserSelect[Any] = discord.ui.UserSelect(
+            placeholder=f"Members of {squad.name} (up to {squad.slots})",
+            min_values=0,
+            max_values=squad.slots,
+            default_values=defaults,
+        )
+
+        async def chosen(inner: discord.Interaction) -> None:
+            ids = [u.id for u in members.values if not getattr(u, "bot", False)]
+            try:
+                added, removed = await op_squads.set_members(
+                    self.op.id, squad.id, ids, inner.user.id
+                )
+            except SquadError as exc:
+                await inner.response.edit_message(content=f"❌ {exc}", view=None)
+                return
+            await inner.response.edit_message(
+                content=(
+                    f"✅ **{squad.name}** updated: {len(added)} added, "
+                    f"{len(removed)} removed. Anyone added was moved out of their old squad."
+                ),
+                view=None,
+            )
+            await self.cog.refresh_roster(self.op)
+
+        members.callback = chosen  # type: ignore[method-assign,assignment]
+        view = discord.ui.View(timeout=PICKER_TIMEOUT)
+        view.add_item(members)
+        await interaction.response.edit_message(
+            content=f"Pick everyone who should be in **{squad.name}**.", view=view
+        )
+
+
+# ---------------------------------------------------------------------------
+# Slash commands
+# ---------------------------------------------------------------------------
+
+
+class SquadCommands(app_commands.Group):
+    """Squads and templates for ops."""
+
+    def __init__(self, cog: "SquadsCog") -> None:
+        super().__init__(name="squad", description="Squads with slots for an op")
+        self.cog = cog
+        self.bot = cog.bot
+
+    async def _op(
+        self, interaction: discord.Interaction, op_id: int | None
+    ) -> Op | None:
+        """The op a command means: by number, by the caller's voice channel,
+        or the only live op."""
+        guild = interaction.guild
+        assert guild is not None
+        if op_id is not None:
+            op = await ops_service.get_op(op_id, guild.id)
+            if op is None or op.status != ops_service.STATUS_LIVE:
+                await interaction.response.send_message(
+                    f"❌ Op #{op_id} isn't a live op in this server.", ephemeral=True
+                )
+                return None
+            return op
+        live = await ops_service.list_ops(guild.id)
+        voice = getattr(interaction.user, "voice", None)
+        if voice and voice.channel:
+            for op in live:
+                if voice.channel.id in op.channel_ids:
+                    return op
+        if len(live) == 1:
+            return live[0]
+        await interaction.response.send_message(
+            "❌ No live op. Start one with `/op start`."
+            if not live
+            else "❌ Several ops are live. Add the `op` option.",
+            ephemeral=True,
+        )
+        return None
+
+    async def _squad(
+        self, interaction: discord.Interaction, op: Op, name: str
+    ) -> Squad | None:
+        squads = await op_squads.list_squads(op.id)
+        try:
+            return op_squads.find_squad(squads, name)
+        except SquadError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return None
+
+    @app_commands.command(
+        name="setup", description="Give the op squads and post the roster"
+    )
+    @app_commands.describe(
+        squads='Template name, or squads like "Alpha:4, Bravo:4, Medics:2"',
+        op="Op number (only needed when several ops are live)",
+    )
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def setup(
+        self,
+        interaction: discord.Interaction,
+        squads: app_commands.Range[str, 1, 500],
+        op: int | None = None,
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        try:
+            specs, template = await op_squads.resolve_specs(guild.id, squads)
+            created = await op_squads.set_squads(target.id, specs)
+        except SquadError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+        source = f" from template **{template}**" if template else ""
+        await interaction.response.send_message(
+            f"Squads set for op #{target.id}{source}.", ephemeral=True
+        )
+        await self.cog.post_roster(target, created, interaction.channel)
+
+    @app_commands.command(name="assign", description="Put a member in a squad")
+    @app_commands.describe(member="Member", squad="Squad name", op="Op number")
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def assign(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        squad: str,
+        op: int | None = None,
+    ) -> None:
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        chosen = await self._squad(interaction, target, squad)
+        if chosen is None:
+            return
+        try:
+            await op_squads.assign(
+                target.id, chosen.id, [member.id], interaction.user.id
+            )
+        except SquadError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"✅ {member.mention} is in **{chosen.name}**.", allowed_mentions=NO_PINGS
+        )
+        await self.cog.refresh_roster(target)
+
+    @app_commands.command(name="remove", description="Take a member out of their squad")
+    @app_commands.describe(member="Member", op="Op number")
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def remove(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        op: int | None = None,
+    ) -> None:
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        removed = await op_squads.unassign(target.id, member.id)
+        await interaction.response.send_message(
+            f"✅ {member.mention} removed from their squad."
+            if removed
+            else f"{member.mention} isn't in a squad.",
+            ephemeral=not removed,
+            allowed_mentions=NO_PINGS,
+        )
+        if removed:
+            await self.cog.refresh_roster(target)
+
+    @app_commands.command(name="channel", description="Tie a squad to a voice channel")
+    @app_commands.describe(
+        squad="Squad name", channel="Voice channel (leave out to clear)", op="Op number"
+    )
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def channel(
+        self,
+        interaction: discord.Interaction,
+        squad: str,
+        channel: discord.VoiceChannel | None = None,
+        op: int | None = None,
+    ) -> None:
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        chosen = await self._squad(interaction, target, squad)
+        if chosen is None:
+            return
+        await op_squads.set_channel(
+            target.id, chosen.id, channel.id if channel else None
+        )
+        await interaction.response.send_message(
+            f"✅ **{chosen.name}** → {channel.mention if channel else 'no channel'}.",
+            ephemeral=True,
+        )
+        await self.cog.refresh_roster(target)
+
+    @app_commands.command(
+        name="move", description="Move everyone in voice to their squad's channel"
+    )
+    @app_commands.describe(op="Op number")
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def move(
+        self, interaction: discord.Interaction, op: int | None = None
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        squads = await op_squads.list_squads(target.id)
+        voice: dict[int, int | None] = {}
+        for squad in squads:
+            for user_id in squad.members:
+                member = guild.get_member(user_id)
+                state = getattr(member, "voice", None)
+                voice[user_id] = state.channel.id if state and state.channel else None
+        plan = op_squads.move_plan(squads, voice)
+        if not plan:
+            await interaction.response.send_message(
+                "Nobody needs moving: give squads a channel with `/squad channel`, "
+                "and members must already be in voice.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        moved, failed = await self.cog.apply_moves(guild, plan)
+        note = (
+            f" {failed} couldn't be moved (check the bot's Move Members permission)."
+            if failed
+            else ""
+        )
+        await interaction.followup.send(
+            f"🔀 Moved {moved} member(s).{note}", ephemeral=True
+        )
+
+    @app_commands.command(name="roster", description="Post the op's roster card again")
+    @app_commands.describe(op="Op number")
+    @app_commands.guild_only()
+    async def roster(
+        self, interaction: discord.Interaction, op: int | None = None
+    ) -> None:
+        target = await self._op(interaction, op)
+        if target is None:
+            return
+        squads = await op_squads.list_squads(target.id)
+        if not squads:
+            await interaction.response.send_message(
+                "❌ This op has no squads yet. Staff can add them with `/squad setup`.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message("Posting the roster.", ephemeral=True)
+        await self.cog.post_roster(target, squads, interaction.channel)
+
+    @app_commands.command(
+        name="template-save", description="Save a reusable squad layout"
+    )
+    @app_commands.describe(
+        name="Template name, e.g. Mining", squads='Like "Lasers:4, Haulers:2"'
+    )
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.STAFF)
+    async def template_save(
+        self,
+        interaction: discord.Interaction,
+        name: app_commands.Range[str, 1, 50],
+        squads: app_commands.Range[str, 1, 500],
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        try:
+            specs = op_squads.parse_spec(squads)
+            saved = await op_squads.save_template(
+                guild.id, name, specs, interaction.user.id
+            )
+        except SquadError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"✅ Saved template **{saved.name}**: {op_squads.format_spec(saved.squads)}. "
+            f'Use it with `/squad setup squads:"{saved.name}"`.'
+        )
+
+    @app_commands.command(name="templates", description="List saved squad layouts")
+    @app_commands.guild_only()
+    async def templates(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        saved = await op_squads.list_templates(guild.id)
+        if not saved:
+            await interaction.response.send_message(
+                "No templates yet. Staff can save one with `/squad template-save`.",
+                ephemeral=True,
+            )
+            return
+        lines = [
+            f"**{t.name}**: {op_squads.format_spec(t.squads)} "
+            f"({sum(s.slots for s in t.squads)} slots)"
+            for t in saved
+        ]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @app_commands.command(
+        name="template-delete", description="Delete a saved squad layout"
+    )
+    @app_commands.describe(name="Template name")
+    @app_commands.guild_only()
+    @require_permission_level(PermissionLevel.MODERATOR)
+    async def template_delete(
+        self, interaction: discord.Interaction, name: str
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        deleted = await op_squads.delete_template(guild.id, name)
+        await interaction.response.send_message(
+            f"✅ Deleted template **{name}**."
+            if deleted
+            else f"❌ No template called {name}.",
+            ephemeral=True,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Cog
+# ---------------------------------------------------------------------------
+
+
+class SquadsCog(commands.Cog):
+    """Registers /squad and handles the roster card buttons."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.group = SquadCommands(self)
+
+    async def cog_load(self) -> None:
+        self.bot.tree.add_command(self.group)
+        self.bot.add_dynamic_items(RosterButton)
+        logger.info("Loaded SquadCommands")
+
+    async def cog_unload(self) -> None:
+        self.bot.tree.remove_command(self.group.name)
+        self.bot.remove_dynamic_items(RosterButton)
+        logger.info("Unloaded SquadCommands")
+
+    async def post_roster(self, op: Op, squads: list[Squad], fallback: Any) -> None:
+        """Post the roster card in the op's voice chat (or the command channel)."""
+        guild = self.bot.get_guild(op.guild_id)
+        preferred = (
+            guild.get_channel(op.channel_ids[0]) if guild and op.channel_ids else None
+        )
+        for target in (preferred, fallback):
+            if target is None or not hasattr(target, "send"):
+                continue
+            try:
+                message = await target.send(
+                    embed=roster_embed(op, squads),
+                    view=roster_view(op.id),
+                    allowed_mentions=NO_PINGS,
+                )
+            except discord.HTTPException as exc:
+                logger.warning("Couldn't post roster", extra={"error": str(exc)})
+                continue
+            await op_squads.set_roster_message(op.id, message.channel.id, message.id)
+            return
+
+    async def refresh_roster(self, op: Op, squads: list[Squad] | None = None) -> None:
+        """Edit the posted roster card to show the current squads."""
+        where = await op_squads.get_roster_message(op.id)
+        if where is None:
+            return
+        channel = self.bot.get_channel(where[0])
+        if channel is None or not hasattr(channel, "get_partial_message"):
+            return
+        current = squads if squads is not None else await op_squads.list_squads(op.id)
+        try:
+            await channel.get_partial_message(where[1]).edit(
+                embed=roster_embed(op, current), allowed_mentions=NO_PINGS
+            )
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't refresh roster", extra={"error": str(exc)})
+
+    async def apply_moves(
+        self, guild: discord.Guild, plan: list[tuple[int, int]]
+    ) -> tuple[int, int]:
+        moved = failed = 0
+        for user_id, channel_id in plan:
+            member = guild.get_member(user_id)
+            channel = guild.get_channel(channel_id)
+            if member is None or channel is None:
+                failed += 1
+                continue
+            try:
+                await member.move_to(channel, reason="Squad move")  # type: ignore[arg-type]
+                moved += 1
+            except discord.HTTPException:
+                failed += 1
+        return moved, failed
+
+    async def handle_roster_button(
+        self, interaction: discord.Interaction, op_id: int, action: str
+    ) -> None:
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            await interaction.response.send_message(
+                "❌ This only works in a server.", ephemeral=True
+            )
+            return
+        op = await ops_service.get_op(op_id, guild.id)
+        if op is None or op.status != ops_service.STATUS_LIVE:
+            await interaction.response.send_message(
+                "⌛ This op is over, so its squads are locked.", ephemeral=True
+            )
+            return
+        squads = await op_squads.list_squads(op.id)
+        if action == "leave":
+            removed = await op_squads.unassign(op.id, member.id)
+            await interaction.response.send_message(
+                "👋 You left your squad." if removed else "You're not in a squad.",
+                ephemeral=True,
+            )
+            if removed:
+                await self.refresh_roster(op)
+            return
+        if action == "join":
+            if all(s.full for s in squads):
+                await interaction.response.send_message(
+                    "Every squad is full.", ephemeral=True
+                )
+                return
+            await interaction.response.send_message(
+                "Which squad do you want to join?",
+                view=JoinPicker(self, op, squads),
+                ephemeral=True,
+            )
+            return
+        level = await get_permission_level(self.bot, member, guild)
+        if level < PermissionLevel.STAFF:
+            await interaction.response.send_message(
+                "❌ Only staff can manage the roster.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            "Pick a squad to edit.", view=ManagePicker(self, op, squads), ephemeral=True
+        )
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(SquadsCog(bot))

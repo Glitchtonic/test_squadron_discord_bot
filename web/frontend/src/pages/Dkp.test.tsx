@@ -117,6 +117,7 @@ describe('Dkp page', () => {
     dkpApi.getOp.mockResolvedValue({
       id: 5, name: 'Escort', status: 'ended', leader_id: '1', leader_name: 'Lead', channel_ids: ['10'],
       started_at: 1, ended_at: 2, pool_id: 0, pool_name: 'Main', rules: [], checks: [],
+      squads: [{ id: 1, name: 'Alpha', slots: 2, channel_id: null, members: [{ user_id: '1', name: 'Lead' }] }],
       report: [{ user_id: '1', name: 'Lead', minutes: 60, attended: true, ready_count: 1, trap_presses: 0, ignored: 0, in_game: true, items: [{ label: 'Attendance', amount: 10 }], total: 10 }],
     });
     dkpApi.payout.mockResolvedValue({ success: true, status: 'paid', entries: 1, total: 10 });
@@ -124,6 +125,8 @@ describe('Dkp page', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Ops' }));
     fireEvent.click(await screen.findByText('#5 Escort'));
+    expect(await screen.findByText('Alpha')).toBeInTheDocument();
+    expect(screen.getByText('1/2')).toBeInTheDocument();
     fireEvent.click(await screen.findByText('Confirm payout (+10)'));
 
     await waitFor(() => expect(dkpApi.payout).toHaveBeenCalledWith(5, 'confirm'));

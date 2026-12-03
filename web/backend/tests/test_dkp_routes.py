@@ -2,7 +2,7 @@
 
 import pytest
 
-from services import dkp_pools, dkp_service, ops_rules, ops_service
+from services import dkp_pools, dkp_service, op_squads, ops_rules, ops_service
 from services.ops_rules import OpsRules
 
 pytestmark = pytest.mark.contract
@@ -218,3 +218,21 @@ async def test_payout_from_dashboard(
         cookies={"session": mock_admin_session},
     )
     assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_op_detail_includes_squads(client, mock_admin_session):
+    op = await _op()
+    alpha, _bravo = await op_squads.set_squads(
+        op.id, op_squads.parse_spec("Alpha:2, Bravo:3")
+    )
+    await op_squads.assign(op.id, alpha.id, [1], 9)
+
+    detail = await client.get(
+        f"/api/dkp/ops/{op.id}", cookies={"session": mock_admin_session}
+    )
+
+    squads = detail.json()["op"]["squads"]
+    assert [(s["name"], s["slots"]) for s in squads] == [("Alpha", 2), ("Bravo", 3)]
+    assert [m["user_id"] for m in squads[0]["members"]] == ["1"]
+    assert squads[1]["members"] == []

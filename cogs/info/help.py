@@ -317,6 +317,61 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.DISCORD_MANAGER,
         category="Ops",
     ),
+    # Squads
+    BotCommand(
+        name="/squad roster [op]",
+        description="Show the op's squads with Join, Leave and Manage roster buttons.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad templates",
+        description="List saved squad layouts.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad setup <squads or template> [op]",
+        description='Give a live op squads with slots, e.g. "Alpha:4, Bravo:4".',
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad assign <member> <squad> [op]",
+        description="Put a member in a squad (moves them from any other).",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad remove <member> [op]",
+        description="Take a member out of their squad.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad channel <squad> [channel] [op]",
+        description="Tie a squad to a voice channel.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad move [op]",
+        description="Move everyone in voice to their squad's channel.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad template-save <name> <squads>",
+        description="Save a reusable squad layout.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/squad template-delete <name>",
+        description="Delete a saved squad layout.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="Ops",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",

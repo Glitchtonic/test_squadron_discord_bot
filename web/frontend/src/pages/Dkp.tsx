@@ -445,6 +445,29 @@ function OpPanel({
         </div>
       )}
 
+      {op.squads.length > 0 && (
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {op.squads.map((sq) => (
+            <div key={sq.id} className="rounded bg-slate-900/60 p-2">
+              <div className="flex items-center justify-between text-sm font-semibold">
+                <span>{sq.name}</span>
+                <span className={sq.members.length >= sq.slots ? 'text-green-400' : 'text-gray-400'}>
+                  {sq.members.length}/{sq.slots}
+                </span>
+              </div>
+              <ul className="mt-1 text-sm">
+                {sq.members.map((m) => (
+                  <li key={m.user_id}>{m.name}</li>
+                ))}
+                {Array.from({ length: Math.max(sq.slots - sq.members.length, 0) }).map((_, i) => (
+                  <li key={`open-${i}`} className="text-gray-500 italic">open</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-left text-gray-400">
