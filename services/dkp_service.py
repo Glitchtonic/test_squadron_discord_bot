@@ -3,6 +3,10 @@
 Every change is written as a row in ``dkp_transactions`` and applied to
 ``dkp_balances`` inside a single transaction, so the ledger and the balance
 can never drift apart.
+
+Balances are kept per pool. Pool 0 is each guild's Main pool; other pools
+(one per sub-group) live in ``dkp_pools`` (see ``services.dkp_pools``).
+Every function takes ``pool_id`` and defaults to the Main pool.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ logger = get_logger(__name__)
 
 MAX_ADJUSTMENT = 1_000_000
 MAX_REASON_LENGTH = 200
+MAIN_POOL_ID = 0
 
 
 class DkpError(Exception):
@@ -58,6 +63,7 @@ class DkpTransaction:
     reason: str
     actor_id: int
     created_at: int
+    pool_id: int = MAIN_POOL_ID
 
 
 @dataclass(slots=True, frozen=True)
@@ -88,6 +94,18 @@ def _validate(amount: int, reason: str) -> str:
     return cleaned
 
 
+async def _balance_in_tx(
+    db: aiosqlite.Connection, guild_id: int, pool_id: int, user_id: int
+) -> int:
+    cursor = await db.execute(
+        "SELECT balance FROM dkp_balances "
+        "WHERE guild_id = ? AND pool_id = ? AND user_id = ?",
+        (guild_id, pool_id, user_id),
+    )
+    row = await cursor.fetchone()
+    return int(row[0]) if row else 0
+
+
 async def _apply_in_tx(
     db: aiosqlite.Connection,
     *,
@@ -99,14 +117,10 @@ async def _apply_in_tx(
     allow_negative: bool,
     reverses_id: int | None = None,
     op_id: int | None = None,
+    pool_id: int = MAIN_POOL_ID,
 ) -> DkpAdjustment:
     """Apply one change inside an already-open write transaction."""
-    cursor = await db.execute(
-        "SELECT balance FROM dkp_balances WHERE guild_id = ? AND user_id = ?",
-        (guild_id, user_id),
-    )
-    row = await cursor.fetchone()
-    before = int(row[0]) if row else 0
+    before = await _balance_in_tx(db, guild_id, pool_id, user_id)
     after = before + amount
 
     if after < 0 and not allow_negative:
@@ -114,22 +128,32 @@ async def _apply_in_tx(
 
     await db.execute(
         """
-        INSERT INTO dkp_balances (guild_id, user_id, balance, updated_at)
-        VALUES (?, ?, ?, strftime('%s','now'))
-        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+        INSERT INTO dkp_balances (guild_id, pool_id, user_id, balance, updated_at)
+        VALUES (?, ?, ?, ?, strftime('%s','now'))
+        ON CONFLICT(guild_id, pool_id, user_id) DO UPDATE SET
             balance = excluded.balance,
             updated_at = excluded.updated_at
         """,
-        (guild_id, user_id, after),
+        (guild_id, pool_id, user_id, after),
     )
     cursor = await db.execute(
         """
         INSERT INTO dkp_transactions
             (guild_id, user_id, amount, balance_after, reason, actor_id,
-             reverses_id, op_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             reverses_id, op_id, pool_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (guild_id, user_id, amount, after, reason, actor_id, reverses_id, op_id),
+        (
+            guild_id,
+            user_id,
+            amount,
+            after,
+            reason,
+            actor_id,
+            reverses_id,
+            op_id,
+            pool_id,
+        ),
     )
     return DkpAdjustment(
         guild_id=guild_id,
@@ -149,6 +173,7 @@ async def adjust_points(
     actor_id: int,
     *,
     allow_negative: bool = False,
+    pool_id: int = MAIN_POOL_ID,
 ) -> DkpAdjustment:
     """Apply a signed point change and record it in the ledger.
 
@@ -159,6 +184,7 @@ async def adjust_points(
         reason: Why the change was made (required, shown in history).
         actor_id: Staff member who issued the change.
         allow_negative: Permit the balance to drop below zero.
+        pool_id: Pool the points belong to (0 = Main).
 
     Returns:
         The applied adjustment with before/after balances.
@@ -174,6 +200,7 @@ async def adjust_points(
         reason,
         actor_id,
         allow_negative=allow_negative,
+        pool_id=pool_id,
     )
     return results[0]
 
@@ -186,6 +213,7 @@ async def adjust_points_bulk(
     actor_id: int,
     *,
     allow_negative: bool = False,
+    pool_id: int = MAIN_POOL_ID,
 ) -> list[DkpAdjustment]:
     """Apply the same change to several members in one all-or-nothing transaction.
 
@@ -213,6 +241,7 @@ async def adjust_points_bulk(
                         reason=cleaned_reason,
                         actor_id=actor_id,
                         allow_negative=allow_negative,
+                        pool_id=pool_id,
                     )
                 )
             await db.commit()
@@ -227,6 +256,7 @@ async def adjust_points_bulk(
             "user_ids": unique_ids,
             "actor_id": actor_id,
             "amount": amount,
+            "pool_id": pool_id,
         },
     )
     return results
@@ -248,6 +278,7 @@ async def apply_entries(
     *,
     op_id: int | None = None,
     balance_cap: int | None = None,
+    pool_id: int = MAIN_POOL_ID,
 ) -> list[DkpAdjustment]:
     """Apply different signed changes to several members in one transaction.
 
@@ -277,12 +308,7 @@ async def apply_entries(
         await db.execute("BEGIN IMMEDIATE")
         try:
             for entry, reason in cleaned:
-                cursor = await db.execute(
-                    "SELECT balance FROM dkp_balances WHERE guild_id = ? AND user_id = ?",
-                    (guild_id, entry.user_id),
-                )
-                row = await cursor.fetchone()
-                before = int(row[0]) if row else 0
+                before = await _balance_in_tx(db, guild_id, pool_id, entry.user_id)
                 amount = entry.amount
                 if amount < 0:
                     amount = -min(-amount, max(before, 0))
@@ -300,6 +326,7 @@ async def apply_entries(
                         actor_id=actor_id,
                         allow_negative=False,
                         op_id=op_id,
+                        pool_id=pool_id,
                     )
                 )
             await db.commit()
@@ -313,6 +340,7 @@ async def apply_entries(
             "guild_id": guild_id,
             "actor_id": actor_id,
             "op_id": op_id,
+            "pool_id": pool_id,
             "entries": len(results),
         },
     )
@@ -340,7 +368,7 @@ async def undo_transaction(
             cursor = await db.execute(
                 """
                 SELECT id, user_id, amount, balance_after, reason, actor_id,
-                       created_at, reverses_id
+                       created_at, reverses_id, pool_id
                 FROM dkp_transactions WHERE id = ? AND guild_id = ?
                 """,
                 (transaction_id, guild_id),
@@ -368,6 +396,7 @@ async def undo_transaction(
                 reason=str(row[4]),
                 actor_id=int(row[5]),
                 created_at=int(row[6]),
+                pool_id=int(row[8]),
             )
             reason = f"Undo #{original.id}: {original.reason}"[:MAX_REASON_LENGTH]
             adjustment = await _apply_in_tx(
@@ -379,6 +408,7 @@ async def undo_transaction(
                 actor_id=actor_id,
                 allow_negative=False,
                 reverses_id=original.id,
+                pool_id=original.pool_id,
             )
             await db.commit()
         except Exception:
@@ -396,37 +426,111 @@ async def undo_transaction(
     return original, adjustment
 
 
-async def get_balance(guild_id: int, user_id: int) -> int:
-    """Return a member's balance (0 if they have never had points)."""
+async def get_transaction(guild_id: int, transaction_id: int) -> DkpTransaction | None:
+    """Return one ledger entry, or None if it isn't in this guild."""
     async with Database.get_connection() as db:
         cursor = await db.execute(
-            "SELECT balance FROM dkp_balances WHERE guild_id = ? AND user_id = ?",
+            """
+            SELECT id, user_id, amount, balance_after, reason, actor_id,
+                   created_at, pool_id
+            FROM dkp_transactions WHERE id = ? AND guild_id = ?
+            """,
+            (transaction_id, guild_id),
+        )
+        r = await cursor.fetchone()
+    if r is None:
+        return None
+    return DkpTransaction(
+        id=int(r[0]),
+        user_id=int(r[1]),
+        amount=int(r[2]),
+        balance_after=int(r[3]),
+        reason=str(r[4]),
+        actor_id=int(r[5]),
+        created_at=int(r[6]),
+        pool_id=int(r[7]),
+    )
+
+
+async def get_balance(
+    guild_id: int, user_id: int, *, pool_id: int = MAIN_POOL_ID
+) -> int:
+    """Return a member's balance in a pool (0 if they have never had points)."""
+    async with Database.get_connection() as db:
+        return await _balance_in_tx(db, guild_id, pool_id, user_id)
+
+
+async def get_balances(guild_id: int, user_id: int) -> dict[int, int]:
+    """Return a member's balance in every pool they hold points in."""
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            "SELECT pool_id, balance FROM dkp_balances "
+            "WHERE guild_id = ? AND user_id = ? ORDER BY pool_id",
             (guild_id, user_id),
         )
-        row = await cursor.fetchone()
-    return int(row[0]) if row else 0
+        rows = await cursor.fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
 
 
-async def get_rank(guild_id: int, user_id: int) -> int | None:
+async def get_pool_balances(guild_id: int, pool_id: int) -> dict[int, int]:
+    """Return every non-zero balance in a pool, keyed by user ID."""
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            "SELECT user_id, balance FROM dkp_balances "
+            "WHERE guild_id = ? AND pool_id = ? AND balance != 0",
+            (guild_id, pool_id),
+        )
+        rows = await cursor.fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
+
+
+async def get_last_earned(guild_id: int, pool_id: int) -> dict[int, int]:
+    """Return when each member last gained points in a pool.
+
+    AI Notes:
+        Only positive entries that are not undos count, so decay and
+        penalties never reset a member's "last active" time.
+    """
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            """
+            SELECT user_id, MAX(created_at) FROM dkp_transactions
+            WHERE guild_id = ? AND pool_id = ? AND amount > 0
+              AND reverses_id IS NULL
+            GROUP BY user_id
+            """,
+            (guild_id, pool_id),
+        )
+        rows = await cursor.fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
+
+
+async def get_rank(
+    guild_id: int, user_id: int, *, pool_id: int = MAIN_POOL_ID
+) -> int | None:
     """Return a member's leaderboard position, or None if they have no entry."""
     async with Database.get_connection() as db:
         cursor = await db.execute(
-            "SELECT balance FROM dkp_balances WHERE guild_id = ? AND user_id = ?",
-            (guild_id, user_id),
+            "SELECT balance FROM dkp_balances "
+            "WHERE guild_id = ? AND pool_id = ? AND user_id = ?",
+            (guild_id, pool_id, user_id),
         )
         row = await cursor.fetchone()
         if row is None:
             return None
         cursor = await db.execute(
-            "SELECT COUNT(*) FROM dkp_balances WHERE guild_id = ? AND balance > ?",
-            (guild_id, int(row[0])),
+            "SELECT COUNT(*) FROM dkp_balances "
+            "WHERE guild_id = ? AND pool_id = ? AND balance > ?",
+            (guild_id, pool_id, int(row[0])),
         )
         count_row = await cursor.fetchone()
     return int(count_row[0]) + 1 if count_row else 1
 
 
-async def get_leaderboard(guild_id: int, limit: int = 10) -> list[LeaderboardEntry]:
-    """Return the top balances for a guild, highest first.
+async def get_leaderboard(
+    guild_id: int, limit: int = 10, *, pool_id: int = MAIN_POOL_ID
+) -> list[LeaderboardEntry]:
+    """Return the top balances in a pool, highest first.
 
     AI Notes:
         Ties share a rank (standard competition ranking: 1, 2, 2, 4).
@@ -436,11 +540,11 @@ async def get_leaderboard(guild_id: int, limit: int = 10) -> list[LeaderboardEnt
         cursor = await db.execute(
             """
             SELECT user_id, balance FROM dkp_balances
-            WHERE guild_id = ? AND balance != 0
+            WHERE guild_id = ? AND pool_id = ? AND balance != 0
             ORDER BY balance DESC, updated_at ASC
             LIMIT ?
             """,
-            (guild_id, limit),
+            (guild_id, pool_id, limit),
         )
         rows = await cursor.fetchall()
 
@@ -458,20 +562,24 @@ async def get_leaderboard(guild_id: int, limit: int = 10) -> list[LeaderboardEnt
 
 
 async def get_history(
-    guild_id: int, user_id: int, limit: int = 10
+    guild_id: int, user_id: int, limit: int = 10, *, pool_id: int | None = None
 ) -> list[DkpTransaction]:
-    """Return a member's most recent ledger entries, newest first."""
+    """Return a member's most recent ledger entries, newest first.
+
+    ``pool_id=None`` returns entries from every pool.
+    """
+    query = (
+        "SELECT id, user_id, amount, balance_after, reason, actor_id, created_at, "
+        "pool_id FROM dkp_transactions WHERE guild_id = ? AND user_id = ?"
+    )
+    params: list[int] = [guild_id, user_id]
+    if pool_id is not None:
+        query += " AND pool_id = ?"
+        params.append(pool_id)
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(limit)
     async with Database.get_connection() as db:
-        cursor = await db.execute(
-            """
-            SELECT id, user_id, amount, balance_after, reason, actor_id, created_at
-            FROM dkp_transactions
-            WHERE guild_id = ? AND user_id = ?
-            ORDER BY created_at DESC, id DESC
-            LIMIT ?
-            """,
-            (guild_id, user_id, limit),
-        )
+        cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
     return [
         DkpTransaction(
@@ -482,6 +590,7 @@ async def get_history(
             reason=str(r[4]),
             actor_id=int(r[5]),
             created_at=int(r[6]),
+            pool_id=int(r[7]),
         )
         for r in rows
     ]

@@ -1,8 +1,10 @@
 """DKP rules (modifiers) that decide what an op pays.
 
-Rules are stored per guild as JSON in ``guild_settings`` under ``dkp.rules``.
-Each op copies the rules in force when it starts, so changing a rule later
-never changes an old op's payout.
+Rules are stored per pool as JSON in ``guild_settings``: the Main pool
+under ``dkp.rules`` and every other pool under ``dkp.rules.<pool id>``.
+Each op copies its pool's rules when it starts, so changing a rule later
+never changes an old op's payout. The weekly jobs (decay, allowance) read
+the live rules each time they run.
 """
 
 from __future__ import annotations
@@ -17,6 +19,12 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 RULES_KEY = "dkp.rules"
+INACTIVE_DAYS_DEFAULT = 30
+
+
+def rules_key(pool_id: int = 0) -> str:
+    """The guild_settings key holding a pool's rules."""
+    return RULES_KEY if pool_id == 0 else f"{RULES_KEY}.{pool_id}"
 
 
 @dataclass(slots=True)
@@ -52,6 +60,18 @@ class OpsRules:
     cap_on: bool = False
     cap_amount: int = 500
     game_name: str = "Star Citizen"
+    # Weekly jobs (run by the DKP cog's scheduler)
+    decay_on: bool = False
+    decay_pct: int = 10
+    inactive_on: bool = False
+    inactive_pct: int = 25
+    inactive_days: int = INACTIVE_DAYS_DEFAULT
+    allowance_on: bool = False
+    allowance_amount: int = 10
+    allowance_minutes: int = 60
+    chat_on: bool = False
+    chat_amount: int = 5
+    chat_slots: int = 20
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -95,6 +115,8 @@ class Modifier:
     flag: str
     amount: str | None
     describe: str
+    maximum: int = 100_000
+    weekly: bool = False
 
 
 MODIFIERS: tuple[Modifier, ...] = (
@@ -164,6 +186,42 @@ MODIFIERS: tuple[Modifier, ...] = (
     Modifier(
         "cap", "Balance cap", "cap_on", "cap_amount", "Balances stop at {cap_amount}"
     ),
+    Modifier(
+        "decay",
+        "Weekly decay",
+        "decay_on",
+        "decay_pct",
+        "Every balance loses {decay_pct}% each week",
+        maximum=100,
+        weekly=True,
+    ),
+    Modifier(
+        "inactive",
+        "Inactivity decay",
+        "inactive_on",
+        "inactive_pct",
+        "A further -{inactive_pct}% weekly after {inactive_days} days without earning",
+        maximum=100,
+        weekly=True,
+    ),
+    Modifier(
+        "allowance",
+        "Weekly activity allowance",
+        "allowance_on",
+        "allowance_amount",
+        "+{allowance_amount} weekly for {allowance_minutes}+ min in voice while "
+        "playing {game_name}",
+        weekly=True,
+    ),
+    Modifier(
+        "chat",
+        "In-game chat bonus",
+        "chat_on",
+        "chat_amount",
+        "+{chat_amount} weekly for chatting in {chat_slots}+ time slots while "
+        "playing {game_name}",
+        weekly=True,
+    ),
 )
 
 MODIFIER_BY_KEY = {m.key: m for m in MODIFIERS}
@@ -194,30 +252,33 @@ def apply_change(
     if amount is not None:
         if modifier.amount is None:
             raise ValueError(f"'{modifier.label}' has no amount to set.")
-        if not 0 <= amount <= 100_000:
-            raise ValueError("Amount must be between 0 and 100,000.")
+        if not 0 <= amount <= modifier.maximum:
+            raise ValueError(f"Amount must be between 0 and {modifier.maximum:,}.")
         setattr(updated, modifier.amount, amount)
     return updated
 
 
-async def get_rules(guild_id: int) -> OpsRules:
-    """Load a guild's rules, falling back to defaults."""
+async def get_rules(guild_id: int, pool_id: int = 0) -> OpsRules:
+    """Load a pool's rules (Main by default), falling back to defaults."""
     async with Database.get_connection() as db:
         cursor = await db.execute(
             "SELECT value FROM guild_settings WHERE guild_id = ? AND key = ?",
-            (guild_id, RULES_KEY),
+            (guild_id, rules_key(pool_id)),
         )
         row = await cursor.fetchone()
     return OpsRules.from_json(row[0] if row else None)
 
 
-async def save_rules(guild_id: int, rules: OpsRules, actor_id: int) -> None:
-    """Store a guild's rules and record the change in the settings audit log."""
+async def save_rules(
+    guild_id: int, rules: OpsRules, actor_id: int, pool_id: int = 0
+) -> None:
+    """Store a pool's rules and record the change in the settings audit log."""
+    key = rules_key(pool_id)
     new_value = rules.to_json()
     async with Database.get_connection() as db:
         cursor = await db.execute(
             "SELECT value FROM guild_settings WHERE guild_id = ? AND key = ?",
-            (guild_id, RULES_KEY),
+            (guild_id, key),
         )
         row = await cursor.fetchone()
         old_value = row[0] if row else None
@@ -226,7 +287,7 @@ async def save_rules(guild_id: int, rules: OpsRules, actor_id: int) -> None:
             INSERT INTO guild_settings (guild_id, key, value) VALUES (?, ?, ?)
             ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value
             """,
-            (guild_id, RULES_KEY, new_value),
+            (guild_id, key, new_value),
         )
         await db.execute(
             """
@@ -234,7 +295,10 @@ async def save_rules(guild_id: int, rules: OpsRules, actor_id: int) -> None:
                 (guild_id, key, old_value, new_value, changed_by_user_id)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (guild_id, RULES_KEY, old_value, new_value, actor_id),
+            (guild_id, key, old_value, new_value, actor_id),
         )
         await db.commit()
-    logger.info("DKP rules updated", extra={"guild_id": guild_id, "actor_id": actor_id})
+    logger.info(
+        "DKP rules updated",
+        extra={"guild_id": guild_id, "pool_id": pool_id, "actor_id": actor_id},
+    )

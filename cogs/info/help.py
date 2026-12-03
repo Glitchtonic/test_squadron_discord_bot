@@ -180,38 +180,56 @@ ALL_COMMANDS = [
     ),
     # DKP Commands - Everyone
     BotCommand(
-        name="/dkp balance [member]",
-        description="Show your (or a member's) DKP points and rank.",
+        name="/dkp balance [member] [pool]",
+        description="Show DKP points and rank in every pool (or one).",
         permission_level=PermissionLevel.USER,
         category="DKP",
     ),
     BotCommand(
-        name="/dkp leaderboard",
-        description="Show the top DKP holders.",
+        name="/dkp leaderboard [pool]",
+        description="Show the top DKP holders in a pool.",
         permission_level=PermissionLevel.USER,
         category="DKP",
     ),
     BotCommand(
-        name="/dkp history [member]",
+        name="/dkp history [member] [pool]",
         description="Show recent DKP changes (others' history needs staff).",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp rules [pool]",
+        description="Show a pool's DKP rules as a checklist (green check = on).",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp schedule [pool] [run_now]",
+        description="When weekly decay and the activity allowance run next.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp pool list",
+        description="List the DKP pools for each group.",
         permission_level=PermissionLevel.USER,
         category="DKP",
     ),
     # DKP Commands - Moderator+
     BotCommand(
-        name="/dkp award <member> <amount> <reason>",
+        name="/dkp award <member> <amount> <reason> [pool]",
         description="Award DKP points to a member.",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
     BotCommand(
-        name="/dkp subtract <member> <amount> <reason>",
+        name="/dkp subtract <member> <amount> <reason> [pool]",
         description="Subtract DKP points from a member (not below zero).",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
     BotCommand(
-        name="/dkp award-voice <channel> <amount> <reason>",
+        name="/dkp award-voice <channel> <amount> <reason> [pool]",
         description="Award DKP to everyone in a voice channel (op attendance).",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
@@ -222,6 +240,25 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
+    # DKP Commands - Discord Manager+
+    BotCommand(
+        name="/dkp pool create <name> [description] [member_role] [officer_role]",
+        description="Create a separate DKP pool (balances and rules) for a group.",
+        permission_level=PermissionLevel.DISCORD_MANAGER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp pool edit <pool> [name] [roles]",
+        description="Rename a pool or change its member and officer roles.",
+        permission_level=PermissionLevel.DISCORD_MANAGER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/dkp pool archive <pool>",
+        description="Archive a pool; balances and history are kept.",
+        permission_level=PermissionLevel.DISCORD_MANAGER,
+        category="DKP",
+    ),
     # Ops - Everyone
     BotCommand(
         name="/op status [op]",
@@ -230,7 +267,7 @@ ALL_COMMANDS = [
         category="Ops",
     ),
     BotCommand(
-        name="/op rules",
+        name="/op rules [pool]",
         description="Show which DKP modifiers are active (green check = on).",
         permission_level=PermissionLevel.USER,
         category="Ops",
@@ -243,7 +280,7 @@ ALL_COMMANDS = [
     ),
     # Ops - Staff+
     BotCommand(
-        name="/op start <name> <channel> [leader] [extra_channel]",
+        name="/op start <name> <channel> [leader] [extra_channel] [pool]",
         description="Start an op; voice attendance is tracked from now.",
         permission_level=PermissionLevel.STAFF,
         category="Ops",
@@ -275,8 +312,8 @@ ALL_COMMANDS = [
     ),
     # Ops - Discord Manager+
     BotCommand(
-        name="/op rule <modifier> [enabled] [amount]",
-        description="Turn a DKP modifier on or off, or change its amount.",
+        name="/op rule <modifier> [enabled] [amount] [pool]",
+        description="Turn a DKP modifier on or off, or change its amount (pool officers: own pool).",
         permission_level=PermissionLevel.DISCORD_MANAGER,
         category="Ops",
     ),
