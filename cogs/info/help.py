@@ -222,6 +222,64 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
+    # Ops - Everyone
+    BotCommand(
+        name="/op status [op]",
+        description="Who is in the live op and their minutes so far.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/op rules",
+        description="Show which DKP modifiers are active (green check = on).",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/op list",
+        description="Recent ops in this server.",
+        permission_level=PermissionLevel.USER,
+        category="Ops",
+    ),
+    # Ops - Staff+
+    BotCommand(
+        name="/op start <name> <channel> [leader] [extra_channel]",
+        description="Start an op; voice attendance is tracked from now.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/op readycheck [mode] [amount] [window] [require_in_game]",
+        description="Post Ready buttons to everyone in the op (normal, trap or roll call).",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/op end [op]",
+        description="End the op and post the attendance report with a CSV.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    BotCommand(
+        name="/op report <op>",
+        description="Show an op's attendance report and CSV again.",
+        permission_level=PermissionLevel.STAFF,
+        category="Ops",
+    ),
+    # Ops - Moderator+
+    BotCommand(
+        name="/op cancel <op>",
+        description="Cancel an op without paying anyone.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="Ops",
+    ),
+    # Ops - Discord Manager+
+    BotCommand(
+        name="/op rule <modifier> [enabled] [amount]",
+        description="Turn a DKP modifier on or off, or change its amount.",
+        permission_level=PermissionLevel.DISCORD_MANAGER,
+        category="Ops",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",
