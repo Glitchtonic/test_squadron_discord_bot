@@ -98,6 +98,7 @@ async def _apply_in_tx(
     actor_id: int,
     allow_negative: bool,
     reverses_id: int | None = None,
+    op_id: int | None = None,
 ) -> DkpAdjustment:
     """Apply one change inside an already-open write transaction."""
     cursor = await db.execute(
@@ -124,10 +125,11 @@ async def _apply_in_tx(
     cursor = await db.execute(
         """
         INSERT INTO dkp_transactions
-            (guild_id, user_id, amount, balance_after, reason, actor_id, reverses_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+            (guild_id, user_id, amount, balance_after, reason, actor_id,
+             reverses_id, op_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (guild_id, user_id, amount, after, reason, actor_id, reverses_id),
+        (guild_id, user_id, amount, after, reason, actor_id, reverses_id, op_id),
     )
     return DkpAdjustment(
         guild_id=guild_id,
@@ -225,6 +227,93 @@ async def adjust_points_bulk(
             "user_ids": unique_ids,
             "actor_id": actor_id,
             "amount": amount,
+        },
+    )
+    return results
+
+
+@dataclass(slots=True, frozen=True)
+class DkpEntry:
+    """One member's change in a batch payout (see ``apply_entries``)."""
+
+    user_id: int
+    amount: int
+    reason: str
+
+
+async def apply_entries(
+    guild_id: int,
+    entries: list[DkpEntry],
+    actor_id: int,
+    *,
+    op_id: int | None = None,
+    balance_cap: int | None = None,
+) -> list[DkpAdjustment]:
+    """Apply different signed changes to several members in one transaction.
+
+    Used for op payouts, where each member earns a different amount.
+
+    AI Notes:
+        Penalties never push a balance below zero: a negative entry is
+        clamped to what the member holds, and skipped if that is nothing.
+        With ``balance_cap`` set, awards are clamped so the balance stops at
+        the cap. Zero-amount entries are skipped, so the result can be
+        shorter than ``entries``. Each member may appear once.
+    """
+    seen: set[int] = set()
+    cleaned: list[tuple[DkpEntry, str]] = []
+    for entry in entries:
+        if entry.user_id in seen:
+            raise DkpError(f"Member {entry.user_id} appears twice in one payout.")
+        seen.add(entry.user_id)
+        if entry.amount == 0:
+            continue
+        cleaned.append((entry, _validate(entry.amount, entry.reason)))
+
+    results: list[DkpAdjustment] = []
+    if not cleaned:
+        return results
+    async with Database.get_connection() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            for entry, reason in cleaned:
+                cursor = await db.execute(
+                    "SELECT balance FROM dkp_balances WHERE guild_id = ? AND user_id = ?",
+                    (guild_id, entry.user_id),
+                )
+                row = await cursor.fetchone()
+                before = int(row[0]) if row else 0
+                amount = entry.amount
+                if amount < 0:
+                    amount = -min(-amount, max(before, 0))
+                elif balance_cap is not None:
+                    amount = max(0, min(amount, balance_cap - before))
+                if amount == 0:
+                    continue
+                results.append(
+                    await _apply_in_tx(
+                        db,
+                        guild_id=guild_id,
+                        user_id=entry.user_id,
+                        amount=amount,
+                        reason=reason,
+                        actor_id=actor_id,
+                        allow_negative=False,
+                        op_id=op_id,
+                    )
+                )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+    logger.info(
+        "DKP batch applied",
+        extra={
+            "guild_id": guild_id,
+            "actor_id": actor_id,
+            "op_id": op_id,
+            "entries": len(results),
         },
     )
     return results

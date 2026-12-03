@@ -12,6 +12,25 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+async def _ensure_column(
+    db: aiosqlite.Connection, table: str, column: str, definition: str
+) -> None:
+    """Add ``column`` to ``table`` if an older database lacks it.
+
+    AI Notes:
+        ``table``, ``column`` and ``definition`` are fixed strings from this
+        module, never user input, so building the ALTER statement is safe.
+    """
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    existing = {str(row[1]) for row in await cursor.fetchall()}
+    if column not in existing:
+        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        logger.info(
+            "Added missing column to table",
+            extra={"table": table, "column": column},
+        )
+
+
 async def _ensure_ticket_categories_columns(db: aiosqlite.Connection) -> None:
     """Ensure ticket category compatibility columns exist."""
     cursor = await db.execute("PRAGMA table_info(ticket_categories)")
@@ -783,6 +802,111 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     await db.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_dkp_transactions_reverses "
         "ON dkp_transactions(reverses_id) WHERE reverses_id IS NOT NULL"
+    )
+
+    # Ledger entries paid out by an op point back at it
+    await _ensure_column(db, "dkp_transactions", "op_id", "INTEGER DEFAULT NULL")
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_transactions_op "
+        "ON dkp_transactions(op_id) WHERE op_id IS NOT NULL"
+    )
+
+    # -------------------------------------------------------------------------
+    # Ops (play sessions): ready checks, voice attendance, payouts
+    # -------------------------------------------------------------------------
+
+    # One row per op. channel_ids is a JSON list of voice channel IDs;
+    # rules_json freezes the DKP rules in force when the op started.
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ops (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id         INTEGER NOT NULL,
+            name             TEXT    NOT NULL,
+            leader_id        INTEGER NOT NULL,
+            channel_ids      TEXT    NOT NULL,
+            text_channel_id  INTEGER,
+            card_message_id  INTEGER,
+            status           TEXT    NOT NULL DEFAULT 'live',
+            rules_json       TEXT    NOT NULL DEFAULT '{}',
+            created_by       INTEGER NOT NULL,
+            started_at       INTEGER NOT NULL,
+            ended_at         INTEGER,
+            paid_at          INTEGER,
+            paid_by          INTEGER
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ops_guild_status ON ops(guild_id, status)"
+    )
+
+    # Who was in the op's voice channels, and when (one row per stint)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_presence (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id       INTEGER NOT NULL REFERENCES ops(id),
+            user_id     INTEGER NOT NULL,
+            channel_id  INTEGER NOT NULL,
+            joined_at   INTEGER NOT NULL,
+            left_at     INTEGER
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_op_presence_op_user "
+        "ON op_presence(op_id, user_id)"
+    )
+
+    # Members Discord showed playing the tracked game at any point in the op
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_in_game (
+            op_id     INTEGER NOT NULL REFERENCES ops(id),
+            user_id   INTEGER NOT NULL,
+            seen_at   INTEGER NOT NULL,
+            PRIMARY KEY (op_id, user_id)
+        )
+        """
+    )
+
+    # Ready checks posted during an op
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_ready_checks (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id            INTEGER NOT NULL REFERENCES ops(id),
+            channel_id       INTEGER NOT NULL,
+            message_id       INTEGER,
+            mode             TEXT    NOT NULL DEFAULT 'normal',
+            amount           INTEGER NOT NULL DEFAULT 0,
+            require_in_game  INTEGER NOT NULL DEFAULT 0,
+            opened_by        INTEGER NOT NULL,
+            opened_at        INTEGER NOT NULL,
+            closes_at        INTEGER NOT NULL,
+            closed           INTEGER NOT NULL DEFAULT 0,
+            expected_json    TEXT    NOT NULL DEFAULT '[]'
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_op_ready_checks_op ON op_ready_checks(op_id)"
+    )
+
+    # One answer per member per ready check (first answer is final)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS op_ready_responses (
+            check_id      INTEGER NOT NULL REFERENCES op_ready_checks(id),
+            user_id       INTEGER NOT NULL,
+            response      TEXT    NOT NULL,
+            in_voice      INTEGER NOT NULL DEFAULT 0,
+            in_game       INTEGER NOT NULL DEFAULT 0,
+            responded_at  INTEGER NOT NULL,
+            PRIMARY KEY (check_id, user_id)
+        )
+        """
     )
 
     # Record that the canonical schema has been applied
