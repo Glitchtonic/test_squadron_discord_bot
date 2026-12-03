@@ -222,6 +222,62 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
+    # DKP Auction House - Everyone
+    BotCommand(
+        name="/auction list",
+        description="Show open auctions with their high bids and end times.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction bid <auction> [amount]",
+        description="Bid DKP on an item (or use the buttons on the listing).",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction info <auction>",
+        description="Show an auction's details and top bids.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction wallet",
+        description="Your DKP, what your bids hold, and whether you're leading or outbid.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    # DKP Auction House - Moderator+
+    BotCommand(
+        name="/auction create <item> <min_bid> [duration] [increment] [image]",
+        description="List an item from a mission or event for DKP bidding (staff or auction hosts).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction close <auction>",
+        description="End an auction now and charge the winner.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction cancel <auction>",
+        description="Cancel an auction; nobody is charged.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction panel [channel]",
+        description="Post the live Auction House panel members browse and bid from.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction host-role <role>",
+        description="Add or remove a role (e.g. event coordinators) that can run auctions.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",

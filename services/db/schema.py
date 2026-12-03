@@ -785,6 +785,67 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         "ON dkp_transactions(reverses_id) WHERE reverses_id IS NOT NULL"
     )
 
+    # DKP auction house: items listed by officers, bid on with DKP.
+    # pool_id 0 is the Main pool (guild-wide balance); other ids are per-group pools.
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_auctions (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id        INTEGER NOT NULL,
+            pool_id         INTEGER NOT NULL DEFAULT 0,
+            item_name       TEXT    NOT NULL,
+            description     TEXT    NOT NULL DEFAULT '',
+            image_filename  TEXT    DEFAULT NULL,
+            min_bid         INTEGER NOT NULL,
+            increment       INTEGER NOT NULL DEFAULT 1,
+            status          TEXT    NOT NULL DEFAULT 'open',
+            created_by      INTEGER NOT NULL,
+            channel_id      INTEGER DEFAULT NULL,
+            message_id      INTEGER DEFAULT NULL,
+            created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+            ends_at         INTEGER NOT NULL,
+            closed_at       INTEGER DEFAULT NULL,
+            closed_by       INTEGER DEFAULT NULL,
+            winner_id       INTEGER DEFAULT NULL,
+            final_price     INTEGER DEFAULT NULL,
+            transaction_id  INTEGER DEFAULT NULL REFERENCES dkp_transactions(id)
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_auctions_open "
+        "ON dkp_auctions(status, ends_at)"
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_auctions_guild "
+        "ON dkp_auctions(guild_id, status)"
+    )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_auction_bids (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            auction_id  INTEGER NOT NULL REFERENCES dkp_auctions(id),
+            user_id     INTEGER NOT NULL,
+            amount      INTEGER NOT NULL,
+            created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_auction_bids_auction "
+        "ON dkp_auction_bids(auction_id, amount DESC)"
+    )
+    # One Auction House panel message per guild (live list of open auctions)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_auction_panels (
+            guild_id    INTEGER PRIMARY KEY,
+            channel_id  INTEGER NOT NULL,
+            message_id  INTEGER NOT NULL
+        )
+        """
+    )
+
     # Record that the canonical schema has been applied
     await db.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, strftime('%s','now'))"

@@ -123,6 +123,7 @@ initial_extensions = [
     "cogs.metrics.events",
     "cogs.tickets.commands",
     "cogs.dkp.commands",
+    "cogs.dkp.auctions",
 ]
 
 
