@@ -31,6 +31,42 @@ async def _ensure_column(
         )
 
 
+async def _migrate_dkp_balances_to_pools(db: aiosqlite.Connection) -> None:
+    """Rebuild ``dkp_balances`` with a pool column if an older database lacks it.
+
+    AI Notes:
+        SQLite can't change a primary key in place, so the table is copied
+        into a new one keyed by (guild_id, pool_id, user_id). Every existing
+        balance lands in pool 0, the guild's Main pool.
+    """
+    cursor = await db.execute("PRAGMA table_info(dkp_balances)")
+    existing = {str(row[1]) for row in await cursor.fetchall()}
+    if "pool_id" in existing:
+        return
+    await db.execute("DROP INDEX IF EXISTS idx_dkp_balances_leaderboard")
+    await db.execute(
+        """
+        CREATE TABLE dkp_balances_pooled (
+            guild_id    INTEGER NOT NULL,
+            pool_id     INTEGER NOT NULL DEFAULT 0,
+            user_id     INTEGER NOT NULL,
+            balance     INTEGER NOT NULL DEFAULT 0,
+            updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+            PRIMARY KEY (guild_id, pool_id, user_id)
+        )
+        """
+    )
+    await db.execute(
+        """
+        INSERT INTO dkp_balances_pooled (guild_id, pool_id, user_id, balance, updated_at)
+        SELECT guild_id, 0, user_id, balance, updated_at FROM dkp_balances
+        """
+    )
+    await db.execute("DROP TABLE dkp_balances")
+    await db.execute("ALTER TABLE dkp_balances_pooled RENAME TO dkp_balances")
+    logger.info("Migrated dkp_balances to per-pool balances")
+
+
 async def _ensure_ticket_categories_columns(db: aiosqlite.Connection) -> None:
     """Ensure ticket category compatibility columns exist."""
     cursor = await db.execute("PRAGMA table_info(ticket_categories)")
@@ -766,16 +802,18 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS dkp_balances (
             guild_id    INTEGER NOT NULL,
+            pool_id     INTEGER NOT NULL DEFAULT 0,
             user_id     INTEGER NOT NULL,
             balance     INTEGER NOT NULL DEFAULT 0,
             updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-            PRIMARY KEY (guild_id, user_id)
+            PRIMARY KEY (guild_id, pool_id, user_id)
         )
         """
     )
+    await _migrate_dkp_balances_to_pools(db)
     await db.execute(
-        "CREATE INDEX IF NOT EXISTS idx_dkp_balances_leaderboard "
-        "ON dkp_balances(guild_id, balance DESC)"
+        "CREATE INDEX IF NOT EXISTS idx_dkp_balances_pool_board "
+        "ON dkp_balances(guild_id, pool_id, balance DESC)"
     )
 
     # Append-only ledger of every point change (audit trail)
@@ -811,6 +849,49 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         "ON dkp_transactions(op_id) WHERE op_id IS NOT NULL"
     )
 
+    # Each ledger entry belongs to one pool (0 = the guild's Main pool)
+    await _ensure_column(db, "dkp_transactions", "pool_id", "INTEGER NOT NULL DEFAULT 0")
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_transactions_pool_member "
+        "ON dkp_transactions(guild_id, pool_id, user_id, created_at DESC)"
+    )
+
+    # Extra DKP pools, one per TEST sub-group. Pool 0 ("Main") is implicit
+    # and has no row; AUTOINCREMENT ids start at 1 so they never collide.
+    # Each pool's rules live in guild_settings under dkp.rules.<id>.
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_pools (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id         INTEGER NOT NULL,
+            name             TEXT    NOT NULL,
+            description      TEXT    NOT NULL DEFAULT '',
+            member_role_id   INTEGER,
+            officer_role_id  INTEGER,
+            active           INTEGER NOT NULL DEFAULT 1,
+            created_by       INTEGER NOT NULL,
+            created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+        )
+        """
+    )
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_dkp_pools_name "
+        "ON dkp_pools(guild_id, name COLLATE NOCASE)"
+    )
+
+    # When each scheduled DKP job (decay, allowance) last ran for a pool
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_pool_jobs (
+            guild_id     INTEGER NOT NULL,
+            pool_id      INTEGER NOT NULL,
+            job          TEXT    NOT NULL,
+            last_run_at  INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, pool_id, job)
+        )
+        """
+    )
+
     # -------------------------------------------------------------------------
     # Ops (play sessions): ready checks, voice attendance, payouts
     # -------------------------------------------------------------------------
@@ -840,6 +921,7 @@ async def init_schema(db: aiosqlite.Connection) -> None:
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_ops_guild_status ON ops(guild_id, status)"
     )
+    await _ensure_column(db, "ops", "pool_id", "INTEGER NOT NULL DEFAULT 0")
 
     # Who was in the op's voice channels, and when (one row per stint)
     await db.execute(

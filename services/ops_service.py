@@ -49,6 +49,7 @@ class Op:
     created_by: int
     started_at: int
     ended_at: int | None
+    pool_id: int = 0
 
 
 @dataclass(slots=True)
@@ -232,7 +233,7 @@ def ready_decision(
 
 _OP_COLUMNS = (
     "id, guild_id, name, leader_id, channel_ids, text_channel_id, card_message_id, "
-    "status, rules_json, created_by, started_at, ended_at"
+    "status, rules_json, created_by, started_at, ended_at, pool_id"
 )
 _CHECK_COLUMNS = (
     "id, op_id, channel_id, message_id, mode, amount, require_in_game, opened_by, "
@@ -258,6 +259,7 @@ def _op_from_row(row: Any) -> Op:
         created_by=int(row[9]),
         started_at=int(row[10]),
         ended_at=int(row[11]) if row[11] is not None else None,
+        pool_id=int(row[12] or 0),
     )
 
 
@@ -290,12 +292,15 @@ async def start_op(
     in_game: list[int],
     text_channel_id: int | None = None,
     now: int | None = None,
+    pool_id: int = 0,
 ) -> Op:
     """Create a live op and record who is already in its channels.
 
     Args:
         present: ``(user_id, channel_id)`` for everyone in the channels now.
         in_game: Users Discord shows playing the tracked game right now.
+        pool_id: DKP pool the op pays into (0 = Main). ``rules`` should be
+            that pool's rules.
 
     Raises:
         OpsError: Bad name, no channels, or a channel already in a live op.
@@ -324,8 +329,8 @@ async def start_op(
             cursor = await db.execute(
                 """
                 INSERT INTO ops (guild_id, name, leader_id, channel_ids, text_channel_id,
-                                 status, rules_json, created_by, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 status, rules_json, created_by, started_at, pool_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     guild_id,
@@ -337,6 +342,7 @@ async def start_op(
                     rules.to_json(),
                     actor_id,
                     started,
+                    pool_id,
                 ),
             )
             op_id = int(cursor.lastrowid or 0)
@@ -801,6 +807,7 @@ async def confirm_payout(
             actor_id,
             op_id=op.id,
             balance_cap=op.rules.cap_amount if op.rules.cap_on else None,
+            pool_id=op.pool_id,
         )
     except Exception:
         async with Database.get_connection() as db:

@@ -38,6 +38,7 @@ def _set_level(monkeypatch: pytest.MonkeyPatch, level: PermissionLevel) -> None:
 
     monkeypatch.setattr("helpers.decorators.get_permission_level", fake_level)
     monkeypatch.setattr("cogs.dkp.commands.get_permission_level", fake_level)
+    monkeypatch.setattr("cogs.dkp.access.get_permission_level", fake_level)
 
 
 def _last(ix: FakeInteraction) -> dict[str, Any]:

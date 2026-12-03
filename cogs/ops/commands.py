@@ -21,11 +21,18 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.dkp.access import (
+    can_manage_pool,
+    is_pool_officer,
+    pool_autocomplete,
+    pool_label,
+    rules_embed,
+)
 from helpers.decorators import require_permission_level
 from helpers.permissions_helper import PermissionLevel, get_permission_level
-from services import ops_rules, ops_service
+from services import dkp_pools, ops_rules, ops_service
 from services.dkp_service import DkpError
-from services.ops_rules import MODIFIERS, OpsRules
+from services.ops_rules import MODIFIERS
 from services.ops_service import MemberReport, Op, OpsError, ReadyCheck
 from utils.log_context import get_interaction_extra
 from utils.logging import get_logger
@@ -226,16 +233,6 @@ def payout_view(op_id: int, *, disabled: bool = False) -> discord.ui.View:
     return view
 
 
-def rules_embed(rules: OpsRules, title: str = "DKP rules in effect") -> discord.Embed:
-    lines = []
-    for m in MODIFIERS:
-        mark = "✅" if ops_rules.is_active(rules, m) else "⬜"
-        lines.append(f"{mark} **{m.label}**: {ops_rules.describe(rules, m)}")
-    embed = discord.Embed(title=title, description="\n".join(lines), color=OPS_COLOR)
-    embed.set_footer(text="✅ active · ⬜ off · Managers change these with /op rule")
-    return embed
-
-
 def _cog(interaction: discord.Interaction) -> "OpsCog | None":
     get_cog = getattr(interaction.client, "get_cog", None)
     cog = get_cog("OpsCog") if get_cog else None
@@ -390,21 +387,29 @@ class OpsCommands(app_commands.Group):
         channel="Main voice channel for the op",
         leader="Op leader (defaults to you)",
         extra_channel="Another voice channel that counts for attendance",
+        pool="DKP pool the op pays into (defaults to Main)",
     )
+    @app_commands.autocomplete(pool=pool_autocomplete)
     @app_commands.guild_only()
     @require_permission_level(PermissionLevel.STAFF)
-    async def start(
+    async def start(  # noqa: PLR0917
         self,
         interaction: discord.Interaction,
         name: app_commands.Range[str, 1, 100],
         channel: discord.VoiceChannel,
         leader: discord.Member | None = None,
         extra_channel: discord.VoiceChannel | None = None,
+        pool: str | None = None,
     ) -> None:
         guild = interaction.guild
         assert guild is not None
+        try:
+            target_pool = await dkp_pools.find_pool(guild.id, pool)
+        except DkpError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
         channel_ids = [channel.id] + ([extra_channel.id] if extra_channel else [])
-        rules = await ops_rules.get_rules(guild.id)
+        rules = await ops_rules.get_rules(guild.id, target_pool.id)
         present = voice_members(guild, channel_ids)
         leader_id = (leader or interaction.user).id
         try:
@@ -417,6 +422,7 @@ class OpsCommands(app_commands.Group):
                 rules=rules,
                 present=[(m.id, cid) for m, cid in present],
                 in_game=[m.id for m, _ in present if is_playing(m, rules.game_name)],
+                pool_id=target_pool.id,
             )
         except OpsError as exc:
             await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
@@ -429,6 +435,7 @@ class OpsCommands(app_commands.Group):
                 f"Leader: <@{leader_id}>\nChannels: "
                 + ", ".join(f"<#{c}>" for c in channel_ids)
                 + f"\nStarted <t:{op.started_at}:t> with {len(present)} in voice."
+                + f"\nPays into: **{pool_label(target_pool)}**"
             ),
             color=OPS_COLOR,
         )
@@ -616,13 +623,22 @@ class OpsCommands(app_commands.Group):
     @app_commands.command(
         name="rules", description="Show which DKP modifiers are active"
     )
+    @app_commands.describe(pool="DKP pool (defaults to Main)")
+    @app_commands.autocomplete(pool=pool_autocomplete)
     @app_commands.guild_only()
-    async def rules(self, interaction: discord.Interaction) -> None:
+    async def rules(
+        self, interaction: discord.Interaction, pool: str | None = None
+    ) -> None:
         guild = interaction.guild
         assert guild is not None
-        current = await ops_rules.get_rules(guild.id)
+        try:
+            target = await dkp_pools.find_pool(guild.id, pool)
+        except DkpError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+        current = await ops_rules.get_rules(guild.id, target.id)
         await interaction.response.send_message(
-            embed=rules_embed(current), ephemeral=True
+            embed=rules_embed(current, pool=target), ephemeral=True
         )
 
     @app_commands.command(
@@ -631,35 +647,62 @@ class OpsCommands(app_commands.Group):
     @app_commands.describe(
         modifier="Which modifier",
         enabled="Turn it on or off",
-        amount="New amount (for modifiers that have one)",
+        amount="New amount, or percent for decay (for modifiers that have one)",
+        pool="DKP pool (defaults to Main)",
     )
     @app_commands.choices(modifier=MODIFIER_CHOICES)
+    @app_commands.autocomplete(pool=pool_autocomplete)
     @app_commands.guild_only()
-    @require_permission_level(PermissionLevel.DISCORD_MANAGER)
     async def rule(
         self,
         interaction: discord.Interaction,
         modifier: app_commands.Choice[str],
         enabled: bool | None = None,
         amount: app_commands.Range[int, 0, 100000] | None = None,
+        pool: str | None = None,
     ) -> None:
+        """Change one modifier in a pool's rules.
+
+        AI Notes:
+            Discord managers change any pool; a pool's officer role may
+            change that pool's rules (never Main's).
+        """
         guild = interaction.guild
-        assert guild is not None
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            await interaction.response.send_message(
+                "❌ This command can only be used in a server.", ephemeral=True
+            )
+            return
+        try:
+            target = await dkp_pools.find_pool(guild.id, pool)
+        except DkpError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+        if not await can_manage_pool(
+            self.cog.bot, member, guild, target, PermissionLevel.DISCORD_MANAGER
+        ):
+            await interaction.response.send_message(
+                f"❌ Only Discord managers or the {pool_label(target)} officers can "
+                "change these rules.",
+                ephemeral=True,
+            )
+            return
         if enabled is None and amount is None:
             await interaction.response.send_message(
                 "❌ Give `enabled`, `amount`, or both.", ephemeral=True
             )
             return
-        current = await ops_rules.get_rules(guild.id)
+        current = await ops_rules.get_rules(guild.id, target.id)
         try:
             updated = ops_rules.apply_change(current, modifier.value, enabled, amount)
         except ValueError as exc:
             await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
             return
-        await ops_rules.save_rules(guild.id, updated, interaction.user.id)
+        await ops_rules.save_rules(guild.id, updated, member.id, target.id)
         await interaction.response.send_message(
             content="Updated. Ops already running keep the rules they started with.",
-            embed=rules_embed(updated, title=f"Updated: {modifier.name}"),
+            embed=rules_embed(updated, title=f"Updated: {modifier.name}", pool=target),
         )
 
     @app_commands.command(
@@ -890,6 +933,16 @@ class OpsCog(commands.Cog):
         await interaction.response.send_message(text, ephemeral=True)
         self.refresh_soon(check.id)
 
+    async def _officer_of_op_pool(
+        self, member: discord.Member, guild_id: int, op_id: int
+    ) -> bool:
+        """True if the member is an officer of the (non-Main) pool the op pays."""
+        op = await ops_service.get_op(op_id, guild_id)
+        if op is None or op.pool_id == 0:
+            return False
+        pool = await dkp_pools.get_pool(guild_id, op.pool_id)
+        return pool is not None and is_pool_officer(member, pool)
+
     async def handle_payout(
         self, interaction: discord.Interaction, op_id: int, action: str
     ) -> None:
@@ -901,9 +954,12 @@ class OpsCog(commands.Cog):
             )
             return
         level = await get_permission_level(self.bot, member, guild)
-        if level < PermissionLevel.MODERATOR:
+        if level < PermissionLevel.MODERATOR and not await self._officer_of_op_pool(
+            member, guild.id, op_id
+        ):
             await interaction.response.send_message(
-                "❌ Only moderators and above can pay out ops.", ephemeral=True
+                "❌ Only moderators and the pool's officers can pay out ops.",
+                ephemeral=True,
             )
             return
         try:
