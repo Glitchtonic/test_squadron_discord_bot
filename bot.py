@@ -125,6 +125,7 @@ initial_extensions = [
     "cogs.dkp.commands",
     "cogs.ops.commands",
     "cogs.ops.squads",
+    "cogs.dkp.auctions",
 ]
 
 
