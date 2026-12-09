@@ -405,6 +405,104 @@ ALL_COMMANDS = [
         permission_level=PermissionLevel.MODERATOR,
         category="Ops",
     ),
+    # DKP Auction House - Everyone
+    BotCommand(
+        name="/auction list",
+        description="Show open auctions with their high bids and end times.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction bid <auction> [amount]",
+        description="Bid DKP on an item (or use the buttons on the listing).",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction info <auction>",
+        description="Show an auction's details and top bids.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction wallet",
+        description="Your DKP, what your bids hold, and whether you're leading or outbid.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    # DKP Auction House - Moderator+
+    BotCommand(
+        name="/auction create <item> <min_bid> [duration] [increment] [image] [mode] [pool] [op]",
+        description="List an item from a mission or event for DKP bidding (staff or auction hosts).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction close <auction>",
+        description="End an auction now and charge the winner.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction cancel <auction>",
+        description="Cancel an auction; nobody is charged.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction panel [channel]",
+        description="Post the live Auction House panel members browse and bid from.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction withdraw <auction>",
+        description="Take back a sealed bid, roll or interest entry.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session start [pool] [op] [channel]",
+        description="Start a loot session and pick its bid mode from a dropdown (presets or Custom).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session end [channel]",
+        description="End the session and post a summary of every item.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session status",
+        description="Show the auction session running in this channel.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction settings [pool] [default_mode] [min_bid_floor]",
+        description="A pool's default bid mode and lowest allowed bid or price.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction preset-delete <name> [pool]",
+        description="Delete a saved custom bid mode.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction pick <auction>",
+        description="Pick the winner of a loot council auction.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction host-role <role>",
+        description="Add or remove a role (e.g. event coordinators) that can run auctions.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
     # Role Delegation - Custom Permission
     BotCommand(
         name="/role-grant <member> <role>",
