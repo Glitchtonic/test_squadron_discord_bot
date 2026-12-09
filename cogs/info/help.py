@@ -432,7 +432,7 @@ ALL_COMMANDS = [
     ),
     # DKP Auction House - Moderator+
     BotCommand(
-        name="/auction create <item> <min_bid> [duration] [increment] [image]",
+        name="/auction create <item> <min_bid> [duration] [increment] [image] [mode] [pool] [op]",
         description="List an item from a mission or event for DKP bidding (staff or auction hosts).",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
@@ -452,6 +452,48 @@ ALL_COMMANDS = [
     BotCommand(
         name="/auction panel [channel]",
         description="Post the live Auction House panel members browse and bid from.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction withdraw <auction>",
+        description="Take back a sealed bid, roll or interest entry.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session start [pool] [op] [channel]",
+        description="Start a loot session and pick its bid mode from a dropdown (presets or Custom).",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session end [channel]",
+        description="End the session and post a summary of every item.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction session status",
+        description="Show the auction session running in this channel.",
+        permission_level=PermissionLevel.USER,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction settings [pool] [default_mode] [min_bid_floor]",
+        description="A pool's default bid mode and lowest allowed bid or price.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction preset-delete <name> [pool]",
+        description="Delete a saved custom bid mode.",
+        permission_level=PermissionLevel.MODERATOR,
+        category="DKP",
+    ),
+    BotCommand(
+        name="/auction pick <auction>",
+        description="Pick the winner of a loot council auction.",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),

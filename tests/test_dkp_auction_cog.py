@@ -522,5 +522,12 @@ def test_dynamic_item_templates_round_trip() -> None:
         assert item_cls.__discord_ui_compiled_template__.fullmatch(  # type: ignore[attr-defined]
             item_cls().custom_id
         )
-    assert len(auction_cog.DYNAMIC_ITEMS) == 4
+    assert auction_cog.AuctionEntryButton.__discord_ui_compiled_template__.fullmatch(  # type: ignore[attr-defined]
+        auction_cog.AuctionEntryButton(42, "need").custom_id
+    )
+    for item_cls in (auction_cog.WithdrawButton, auction_cog.PickWinnerButton):
+        assert item_cls.__discord_ui_compiled_template__.fullmatch(  # type: ignore[attr-defined]
+            item_cls(42).custom_id
+        )
+    assert len(auction_cog.DYNAMIC_ITEMS) == 7
     assert auction_cog.SWEEP_SECONDS > 0

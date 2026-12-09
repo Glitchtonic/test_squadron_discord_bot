@@ -1116,6 +1116,40 @@ async def init_schema(db: aiosqlite.Connection) -> None:
         """
     )
 
+    # Swappable bid modes: each auction's settings (sealed, winner rule, price
+    # rule, who can bid), the session it was listed in and the op its loot
+    # came from. Entries record their kind (bid, claim, need, greed, interest).
+    await _ensure_column(db, "dkp_auctions", "settings_json", "TEXT DEFAULT NULL")
+    await _ensure_column(db, "dkp_auctions", "session_id", "INTEGER DEFAULT NULL")
+    await _ensure_column(db, "dkp_auctions", "op_id", "INTEGER DEFAULT NULL")
+    await _ensure_column(db, "dkp_auction_bids", "kind", "TEXT NOT NULL DEFAULT 'bid'")
+    await _ensure_column(db, "dkp_auction_bids", "note", "TEXT DEFAULT NULL")
+    await _ensure_column(db, "dkp_auction_bids", "roll", "INTEGER DEFAULT NULL")
+    # Auction sessions: a host picks the bid mode once for a loot night
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dkp_auction_sessions (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id       INTEGER NOT NULL,
+            pool_id        INTEGER NOT NULL DEFAULT 0,
+            op_id          INTEGER DEFAULT NULL,
+            channel_id     INTEGER NOT NULL,
+            preset         TEXT    NOT NULL,
+            settings_json  TEXT    NOT NULL,
+            status         TEXT    NOT NULL DEFAULT 'open',
+            started_by     INTEGER NOT NULL,
+            started_at     INTEGER NOT NULL,
+            ended_at       INTEGER DEFAULT NULL,
+            ended_by       INTEGER DEFAULT NULL,
+            message_id     INTEGER DEFAULT NULL
+        )
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dkp_auction_sessions_open "
+        "ON dkp_auction_sessions(guild_id, channel_id, status)"
+    )
+
     # Record that the canonical schema has been applied
     await db.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, strftime('%s','now'))"
