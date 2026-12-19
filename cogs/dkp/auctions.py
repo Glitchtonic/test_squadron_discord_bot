@@ -61,6 +61,12 @@ _STATUS_LABEL = {
 # ----------------------------------------------------------------------
 
 
+QUICK_DURATION = "5m"
+"""Default length of an item listed in a running session (quick auction)."""
+LONG_DURATION = "24h"
+"""Default length of an item listed outside a session (long auction)."""
+
+
 def listing_url(auction: Auction) -> str | None:
     """Jump link to the auction's posted listing."""
     if auction.channel_id is None or auction.message_id is None:
@@ -715,35 +721,66 @@ async def _highs(open_auctions: list[Auction]) -> dict[int, int]:
     return highs
 
 
+def _panel_line(a: Auction, highs: dict[int, int]) -> str:
+    price = (
+        f"high **{highs[a.id]:,}**" if a.id in highs else f"starts **{a.min_bid:,}**"
+    )
+    url = listing_url(a)
+    name = f"[{a.item_name}]({url})" if url else a.item_name
+    return f"`#{a.id}` {name} · {price} · ends <t:{a.ends_at}:R>"
+
+
 def build_panel_embed(
-    open_auctions: list[Auction], highs: dict[int, int]
+    open_auctions: list[Auction],
+    highs: dict[int, int],
+    sessions: list[Session] | None = None,
 ) -> discord.Embed:
-    """The Auction House panel: every open auction at a glance."""
-    if open_auctions:
-        lines = []
-        for a in open_auctions[:PANEL_SHOWN]:
-            price = (
-                f"high **{highs[a.id]:,}**"
-                if a.id in highs
-                else f"starts **{a.min_bid:,}**"
+    """The Auction House panel: every open auction at a glance.
+
+    With sessions running, quick auctions (listed in a session) show under
+    "Live now" with a link to each session's channel or thread, and the rest
+    under "Long auctions".
+    """
+    sessions = sessions or []
+    live_ids = {s.id for s in sessions}
+    live = [a for a in open_auctions if a.session_id in live_ids]
+    long = [a for a in open_auctions if a.session_id not in live_ids]
+    lines: list[str] = []
+    if sessions:
+        lines.append("**⚡ Live now**")
+        for session in sessions:
+            count = sum(1 for a in live if a.session_id == session.id)
+            items = f"{count} item{'s' if count != 1 else ''} open"
+            lines.append(
+                f"🔴 <#{session.channel_id}> · session #{session.id} · {items}"
             )
-            url = listing_url(a)
-            name = f"[{a.item_name}]({url})" if url else a.item_name
-            lines.append(f"`#{a.id}` {name} · {price} · ends <t:{a.ends_at}:R>")
-        if len(open_auctions) > PANEL_SHOWN:
-            lines.append(f"…and {len(open_auctions) - PANEL_SHOWN} more")
-        body = "\n".join(lines)
-    else:
-        body = "No auctions are running right now. New ones show up here."
+        lines.extend(_panel_line(a, highs) for a in live[:PANEL_SHOWN])
+        lines.append("")
+        lines.append("**📅 Long auctions**")
+        if not long:
+            lines.append("None right now.")
+    shown = long[: max(PANEL_SHOWN - len(live), 0)] if sessions else long[:PANEL_SHOWN]
+    lines.extend(_panel_line(a, highs) for a in shown)
+    hidden = len(open_auctions) - min(len(live), PANEL_SHOWN) - len(shown)
+    if hidden > 0:
+        lines.append(f"…and {hidden} more")
+    if not open_auctions and not sessions:
+        lines = ["No auctions are running right now. New ones show up here."]
     embed = discord.Embed(
         title="🏛️ Auction House",
-        description=body[:4000],
+        description="\n".join(lines)[:4000],
         color=AUCTION_COLOR,
     )
     embed.set_footer(
         text="Spend DKP on loot from missions and org events · Only the winner pays"
     )
     return embed
+
+
+async def _panel_embed(guild_id: int) -> discord.Embed:
+    open_auctions = await auctions.list_open_auctions(guild_id)
+    sessions = await auctions.list_open_sessions(guild_id)
+    return build_panel_embed(open_auctions, await _highs(open_auctions), sessions)
 
 
 async def send_browser(interaction: discord.Interaction) -> None:
@@ -810,10 +847,9 @@ async def refresh_panel(client: Any, guild_id: int) -> None:
     channel = client.get_channel(channel_id)
     if channel is None or not hasattr(channel, "get_partial_message"):
         return
-    open_auctions = await auctions.list_open_auctions(guild_id)
     try:
         await channel.get_partial_message(message_id).edit(
-            embed=build_panel_embed(open_auctions, await _highs(open_auctions)),
+            embed=await _panel_embed(guild_id),
             view=panel_view(),
             allowed_mentions=NO_PINGS,
         )
@@ -947,6 +983,35 @@ async def submit_bid(
         await announce_close(interaction.client, result.close)
     else:
         await refresh_auction_message(interaction.client, result.auction)
+        await post_bid_feed(interaction.client, result, interaction.user.id)
+
+
+async def post_bid_feed(client: Any, result: auctions.BidResult, user_id: int) -> None:
+    """One line per open bid in a quick-auction thread, so it reads live.
+
+    Only for auctions listed in a session thread with visible amounts; sealed
+    bids, rolls and long auctions in a normal channel stay quiet.
+    """
+    auction = result.auction
+    if auction.session_id is None or auction.channel_id is None:
+        return
+    if not auction.settings.takes_amounts or auction.settings.sealed:
+        return
+    channel = client.get_channel(auction.channel_id)
+    if not isinstance(channel, discord.Thread):
+        return
+    late = " ⏱️ timer extended" if result.extended else ""
+    try:
+        await channel.send(
+            f"🔼 <@{user_id}> bid **{result.amount:,}** on "
+            f"`#{auction.id}` {auction.item_name}{late}",
+            allowed_mentions=NO_PINGS,
+        )
+    except discord.HTTPException as exc:
+        logger.warning(
+            "Couldn't post bid feed line",
+            extra={"auction_id": auction.id, "error": str(exc)},
+        )
 
 
 def _bid_reply(result: auctions.BidResult) -> str:
@@ -1097,7 +1162,11 @@ def _apply_who(settings: BidSettings, value: str) -> BidSettings:
 
 
 def build_session_embed(
-    session: Session, pool_name: str, saved: dict[str, BidSettings]
+    session: Session,
+    pool_name: str,
+    saved: dict[str, BidSettings],
+    *,
+    threaded: bool = False,
 ) -> discord.Embed:
     label = modes.preset_label(session.preset, saved)
     embed = discord.Embed(
@@ -1110,8 +1179,12 @@ def build_session_embed(
         embed.add_field(name="Op", value=f"#{session.op_id}", inline=True)
     embed.add_field(name="Host", value=f"<@{session.started_by}>", inline=True)
     embed.set_footer(
-        text="Every item listed in this channel uses this mode until "
-        "/auction session end"
+        text=(
+            "Quick auctions run in the thread below until /auction session end"
+            if threaded
+            else "Every item listed in this channel uses this mode until "
+            "/auction session end"
+        )
     )
     return embed
 
@@ -1158,7 +1231,9 @@ class SessionSetup:
         pool: dkp_pools.Pool,
         op_id: int | None,
         config: auctions.PoolAuctionConfig,
+        use_thread: bool = True,
     ) -> None:
+        self.use_thread = use_thread
         self.host_id = host_id
         self.guild_id = guild_id
         self.channel = channel
@@ -1187,21 +1262,65 @@ async def _start_session_from(
     except DkpError as exc:
         await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
         return
-    embed = build_session_embed(session, setup.pool.name, setup.config.presets)
+    threaded = setup.use_thread and isinstance(setup.channel, discord.TextChannel)
+    embed = build_session_embed(
+        session, setup.pool.name, setup.config.presets, threaded=threaded
+    )
+    where = setup.channel
     try:
         message = await setup.channel.send(embed=embed, allowed_mentions=NO_PINGS)
         await auctions.set_session_message(session.id, message.id)
+        if threaded:
+            where = await _open_session_thread(message, session)
     except discord.HTTPException:
         pass
     await interaction.response.edit_message(
         content=(
-            f"✅ Auction session #{session.id} started in {setup.channel.mention} "
+            f"✅ Auction session #{session.id} started in "
+            f"{getattr(where, 'mention', 'the channel')} "
             f"with **{modes.preset_label(preset, setup.config.presets)}**. "
-            "Use `/auction create` there to list items."
+            f"Use `/auction create` there to list items; each runs "
+            f"**{QUICK_DURATION}** unless you set `duration`."
         ),
         embed=None,
         view=None,
     )
+    await refresh_panel(interaction.client, setup.guild_id)
+
+
+def _thread_name(session: Session) -> str:
+    if session.op_id is not None:
+        return f"Loot · Op #{session.op_id} · session #{session.id}"
+    return f"Loot · session #{session.id}"
+
+
+async def _open_session_thread(message: discord.Message, session: Session) -> Any:
+    """Start the session's thread on its banner and move the session into it.
+
+    Returns the thread, or the original channel when Discord refuses (the
+    session then simply runs in the channel as before).
+    """
+    try:
+        thread = await message.create_thread(
+            name=_thread_name(session), auto_archive_duration=1440
+        )
+    except discord.HTTPException as exc:
+        logger.warning(
+            "Couldn't open auction session thread; using the channel",
+            extra={"session_id": session.id, "error": str(exc)},
+        )
+        return message.channel
+    await auctions.move_session(session.id, thread.id)
+    try:
+        await thread.send(
+            f"🔨 Quick auctions for session #{session.id} run here. List items with "
+            f"`/auction create` in this thread; each runs **{QUICK_DURATION}** "
+            "unless you set `duration`. Bids show up below as they come in.",
+            allowed_mentions=NO_PINGS,
+        )
+    except discord.HTTPException:
+        pass
+    return thread
 
 
 class PresetSelect(discord.ui.Select[Any]):
@@ -1459,6 +1578,44 @@ async def preset_autocomplete(
 # ----------------------------------------------------------------------
 
 
+async def _find_session(client: Any, guild_id: int, target: Any) -> Session | None:
+    """The session running in this channel, or in a thread under it."""
+    session = await auctions.get_open_session(guild_id, target.id)
+    if session is not None or isinstance(target, discord.Thread):
+        return session
+    for candidate in reversed(await auctions.list_open_sessions(guild_id)):
+        thread = client.get_channel(candidate.channel_id)
+        if isinstance(thread, discord.Thread) and thread.parent_id == target.id:
+            return candidate
+    return None
+
+
+async def _wrap_up_thread(
+    interaction: discord.Interaction,
+    session: Session,
+    listed: list[Auction],
+    summary: discord.Embed,
+) -> None:
+    """Post the summary in the session's thread and archive it when done.
+
+    The thread stays open while any of its items is still running, so late
+    bids keep working; Discord archives it by itself after a day idle.
+    """
+    thread = interaction.client.get_channel(session.channel_id)
+    if not isinstance(thread, discord.Thread):
+        return
+    try:
+        if interaction.channel is None or interaction.channel.id != thread.id:
+            await thread.send(embed=summary, allowed_mentions=NO_PINGS)
+        if not any(a.is_open for a in listed):
+            await thread.edit(archived=True)
+    except discord.HTTPException as exc:
+        logger.warning(
+            "Couldn't wrap up auction session thread",
+            extra={"session_id": session.id, "error": str(exc)},
+        )
+
+
 class AuctionCommands(app_commands.Group):
     """Slash command group for the DKP auction house."""
 
@@ -1514,10 +1671,9 @@ class AuctionCommands(app_commands.Group):
                 "❌ Run this in a server text channel.", ephemeral=True
             )
             return
-        open_auctions = await auctions.list_open_auctions(guild.id)
         try:
             message = await target.send(
-                embed=build_panel_embed(open_auctions, await _highs(open_auctions)),
+                embed=await _panel_embed(guild.id),
                 view=panel_view(),
                 allowed_mentions=NO_PINGS,
             )
@@ -1571,7 +1727,7 @@ class AuctionCommands(app_commands.Group):
     @app_commands.describe(
         item="What is being auctioned",
         min_bid="Opening bid in DKP, or the price for set-price modes (0 if free)",
-        duration="How long it runs, e.g. 30m, 2h, 1d (default 24h)",
+        duration="How long it runs, e.g. 5m, 2h, 7d, up to 14d (default 5m in a session, else 24h)",
         increment="Smallest raise over the high bid (default 1)",
         description="Details: where it came from, condition, handover",
         channel="Where to post it (defaults to this channel)",
@@ -1587,7 +1743,7 @@ class AuctionCommands(app_commands.Group):
         interaction: discord.Interaction,
         item: app_commands.Range[str, 1, MAX_ITEM_NAME_LENGTH],
         min_bid: app_commands.Range[int, 0, MAX_ADJUSTMENT],
-        duration: str = "24h",
+        duration: str | None = None,
         increment: app_commands.Range[int, 1, MAX_ADJUSTMENT] = 1,
         description: app_commands.Range[str, 0, MAX_DESCRIPTION_LENGTH] = "",
         channel: discord.TextChannel | None = None,
@@ -1650,7 +1806,9 @@ class AuctionCommands(app_commands.Group):
                 if op is not None
                 else (session.op_id if in_session and session else None)
             )
-            seconds = auctions.parse_duration(duration)
+            seconds = auctions.parse_duration(
+                duration or (QUICK_DURATION if in_session else LONG_DURATION)
+            )
             auction = await auctions.create_auction(
                 guild_id=guild.id,
                 item_name=item,
@@ -1719,6 +1877,7 @@ class AuctionCommands(app_commands.Group):
         pool="DKP pool the session spends (default Main)",
         op="Op the loot came from (lets you limit bidding to its attendees)",
         channel="Channel the session runs in (defaults to this one)",
+        thread="Run the quick auctions in their own thread (default on)",
     )
     @app_commands.autocomplete(pool=pool_autocomplete)
     @app_commands.guild_only()
@@ -1728,6 +1887,7 @@ class AuctionCommands(app_commands.Group):
         pool: str | None = None,
         op: int | None = None,
         channel: discord.TextChannel | None = None,
+        thread: bool = True,
     ) -> None:
         guild = interaction.guild
         target = channel or interaction.channel
@@ -1758,6 +1918,7 @@ class AuctionCommands(app_commands.Group):
             pool=found,
             op_id=op,
             config=await auctions.get_pool_config(guild.id, found.id),
+            use_thread=thread,
         )
         view = discord.ui.View(timeout=900)
         view.add_item(PresetSelect(setup))
@@ -1786,7 +1947,7 @@ class AuctionCommands(app_commands.Group):
         target = channel or interaction.channel
         if guild is None or target is None or not await self._require_host(interaction):
             return
-        session = await auctions.get_open_session(guild.id, target.id)
+        session = await _find_session(interaction.client, guild.id, target)
         if session is None:
             await interaction.response.send_message(
                 "❌ No auction session is running there.", ephemeral=True
@@ -1801,6 +1962,8 @@ class AuctionCommands(app_commands.Group):
             return
         embed = build_session_summary(session, listed)
         await interaction.response.send_message(embed=embed, allowed_mentions=NO_PINGS)
+        await _wrap_up_thread(interaction, session, listed, embed)
+        await refresh_panel(interaction.client, guild.id)
 
     @session_group.command(
         name="status", description="Show the auction session running here"
@@ -1811,7 +1974,7 @@ class AuctionCommands(app_commands.Group):
         target = interaction.channel
         if guild is None or target is None:
             return
-        session = await auctions.get_open_session(guild.id, target.id)
+        session = await _find_session(interaction.client, guild.id, target)
         if session is None:
             await interaction.response.send_message(
                 "No auction session is running in this channel.", ephemeral=True

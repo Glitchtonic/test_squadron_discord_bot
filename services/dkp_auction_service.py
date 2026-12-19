@@ -1341,6 +1341,28 @@ async def get_open_session(guild_id: int, channel_id: int) -> Session | None:
     return _row_to_session(tuple(row)) if row else None
 
 
+async def list_open_sessions(guild_id: int) -> list[Session]:
+    """Every session still running in a guild, oldest first."""
+    async with Database.get_connection() as db:
+        cursor = await db.execute(
+            f"SELECT {_SESSION_COLUMNS} FROM dkp_auction_sessions "
+            "WHERE guild_id = ? AND status = 'open' ORDER BY id ASC",
+            (guild_id,),
+        )
+        rows = await cursor.fetchall()
+    return [_row_to_session(tuple(r)) for r in rows]
+
+
+async def move_session(session_id: int, channel_id: int) -> None:
+    """Point a session at another channel (its own thread)."""
+    async with Database.get_connection() as db:
+        await db.execute(
+            "UPDATE dkp_auction_sessions SET channel_id = ? WHERE id = ?",
+            (channel_id, session_id),
+        )
+        await db.commit()
+
+
 async def set_session_message(session_id: int, message_id: int) -> None:
     async with Database.get_connection() as db:
         await db.execute(

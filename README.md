@@ -214,10 +214,12 @@ All fields are clickable and presented side-by-side for clarity.
 | `/auction bid` | Bid DKP (or use the buttons on the listing) | All users | `/auction bid auction:12 amount:150` |
 | `/auction wallet` | Your DKP, what your bids hold, leading or outbid | All users | `/auction wallet` |
 | `/auction withdraw` | Take back a sealed bid, roll or interest | All users | `/auction withdraw auction:12` |
-| `/auction session start` · `end` · `status` | Start a loot session and pick its bid mode once; end posts a summary | Moderator+ or auction host (status: all users) | `/auction session start pool:Main op:7` |
-| `/auction create` | List an item for bidding | Moderator+ or auction host | `/auction create item:"Pure Carinite" min_bid:50` |
+| `/auction session start` · `end` · `status` | Start a loot session in its own thread and pick the bid mode once; end posts a summary and archives the thread | Moderator+ or auction host (status: all users) | `/auction session start pool:Main op:7` |
+| `/auction create` | List an item. In a session thread it runs 5 min (quick); in a channel 24h by default, up to 14 days (long) | Moderator+ or auction host | `/auction create item:"Pure Carinite" min_bid:50` |
 | `/auction close` · `cancel` · `pick` | End now and charge the winner, cancel, or pick a loot council winner | Moderator+ or auction host | `/auction close auction:12` |
 | `/auction panel` · `settings` · `preset-delete` · `host-role` | Post the Auction House panel, set a pool's default mode and floor, manage presets and host roles | Moderator+ | `/auction host-role role:@Event-Coordinator` |
+
+> **Quick vs long auctions**: quick ones run in the session thread with a live line for every bid; long ones sit in the channel for days. The `/auction panel` board shows both, under "Live now" and "Long auctions".
 
 > **Tip**: `/help` in Discord only shows the commands your role can use.
 

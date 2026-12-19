@@ -462,8 +462,8 @@ ALL_COMMANDS = [
         category="DKP",
     ),
     BotCommand(
-        name="/auction session start [pool] [op] [channel]",
-        description="Start a loot session and pick its bid mode from a dropdown (presets or Custom).",
+        name="/auction session start [pool] [op] [channel] [thread]",
+        description="Start a loot session in its own thread; pick the bid mode once. Items run 5 min.",
         permission_level=PermissionLevel.MODERATOR,
         category="DKP",
     ),
