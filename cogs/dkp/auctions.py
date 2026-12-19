@@ -987,31 +987,75 @@ async def submit_bid(
 
 
 async def post_bid_feed(client: Any, result: auctions.BidResult, user_id: int) -> None:
-    """One line per open bid in a quick-auction thread, so it reads live.
+    """Keep a bidding run-off moving.
 
-    Only for auctions listed in a session thread with visible amounts; sealed
-    bids, rolls and long auctions in a normal channel stay quiet.
+    Quick auctions (listed in a session thread) get one line per open bid
+    with the next minimum, the new end time when a late bid extended it, a
+    ping for whoever was just outbid, and a one-click Bid minimum button.
+    Long auctions in a normal channel stay quiet there; the outbid member
+    gets a DM instead. Sealed bids, rolls and interest entries never post.
     """
     auction = result.auction
-    if auction.session_id is None or auction.channel_id is None:
+    if auction.channel_id is None:
         return
     if not auction.settings.takes_amounts or auction.settings.sealed:
         return
+    outbid = result.previous_leader_id
+    if outbid == user_id:
+        outbid = None
     channel = client.get_channel(auction.channel_id)
-    if not isinstance(channel, discord.Thread):
+    if auction.session_id is None or not isinstance(channel, discord.Thread):
+        if outbid is not None:
+            await _dm_outbid(client, auction, outbid, result.amount)
         return
-    late = " ⏱️ timer extended" if result.extended else ""
+    nxt = auctions.next_minimum_bid(auction, result.amount)
+    parts = [
+        f"🔼 <@{user_id}> bid **{result.amount:,}** on "
+        f"`#{auction.id}` {auction.item_name} · next **{nxt:,}**+"
+    ]
+    if result.extended:
+        parts.append(f"⏱️ late bid, now ends <t:{auction.ends_at}:R>")
+    if outbid is not None:
+        parts.append(f"<@{outbid}> you've been outbid")
     try:
         await channel.send(
-            f"🔼 <@{user_id}> bid **{result.amount:,}** on "
-            f"`#{auction.id}` {auction.item_name}{late}",
-            allowed_mentions=NO_PINGS,
+            " · ".join(parts),
+            view=runoff_view(auction.id),
+            allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(outbid)] if outbid is not None else False,
+                roles=False,
+                everyone=False,
+            ),
         )
     except discord.HTTPException as exc:
         logger.warning(
             "Couldn't post bid feed line",
             extra={"auction_id": auction.id, "error": str(exc)},
         )
+
+
+def runoff_view(auction_id: int) -> discord.ui.View:
+    """The one-click button under each bid line in a quick auction."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(AuctionQuickBidButton(auction_id))
+    return view
+
+
+async def _dm_outbid(client: Any, auction: Auction, user_id: int, amount: int) -> None:
+    """Tell a member their bid on a long auction was beaten. Best effort."""
+    user = client.get_user(user_id) if hasattr(client, "get_user") else None
+    if user is None:
+        return
+    url = listing_url(auction)
+    link = f" [Open listing]({url})" if url else ""
+    try:
+        await user.send(
+            f"📉 You've been outbid on **#{auction.id} {auction.item_name}**: "
+            f"**{amount:,}** DKP. It ends <t:{auction.ends_at}:R>.{link}",
+            allowed_mentions=NO_PINGS,
+        )
+    except discord.HTTPException:
+        pass
 
 
 def _bid_reply(result: auctions.BidResult) -> str:

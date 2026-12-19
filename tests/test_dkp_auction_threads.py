@@ -188,11 +188,13 @@ async def test_panel_splits_live_and_long_auctions(temp_db) -> None:
     assert plain is not None and "Live now" not in plain
 
 
-def _bid_result(auction: auctions.Auction, extended: bool = False) -> Any:
+def _bid_result(
+    auction: auctions.Auction, extended: bool = False, outbid: int | None = None
+) -> Any:
     return auctions.BidResult(
         auction=auction,
         amount=160,
-        previous_leader_id=None,
+        previous_leader_id=outbid,
         previous_amount=None,
         extended=extended,
         available_before=500,
@@ -216,10 +218,16 @@ async def test_bid_feed_posts_only_in_session_threads(temp_db) -> None:
     thread = _thread()
     client = SimpleNamespace(get_channel=lambda _cid: thread)
 
-    await post_bid_feed(client, _bid_result(auction, extended=True), 42)
-    line = thread.send.call_args.args[0]
+    await post_bid_feed(client, _bid_result(auction, extended=True, outbid=7), 42)
+    sent = thread.send.call_args
+    line = sent.args[0]
     assert "<@42> bid **160**" in line and "Pure Carinite" in line
-    assert "timer extended" in line
+    assert "next **161**+" in line
+    assert "late bid, now ends" in line
+    assert "<@7> you've been outbid" in line
+    assert [u.id for u in sent.kwargs["allowed_mentions"].users] == [7]
+    button = sent.kwargs["view"].children[0]
+    assert button.custom_id == f"dkp_auction:min:{auction.id}"
 
     # Sealed bids stay hidden.
     thread.send.reset_mock()
@@ -228,9 +236,19 @@ async def test_bid_feed_posts_only_in_session_threads(temp_db) -> None:
     thread.send.assert_not_called()
 
     # A normal channel (long auction) gets no feed.
-    plain = SimpleNamespace(get_channel=lambda _cid: FakeChannel())
-    await post_bid_feed(plain, _bid_result(auction), 42)
+    # A long auction in a normal channel: no feed line, the outbid member gets a DM.
+    loser = SimpleNamespace(send=AsyncMock())
+    plain = SimpleNamespace(
+        get_channel=lambda _cid: FakeChannel(), get_user=lambda _uid: loser
+    )
+    await post_bid_feed(plain, _bid_result(auction, outbid=7), 42)
     thread.send.assert_not_called()
+    assert "outbid on **#" in loser.send.call_args.args[0]
+
+    # Raising your own bid pings nobody.
+    loser.send.reset_mock()
+    await post_bid_feed(plain, _bid_result(auction, outbid=42), 42)
+    loser.send.assert_not_called()
 
 
 @pytest.mark.asyncio
