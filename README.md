@@ -12,6 +12,10 @@ Welcome to the **TEST Squadron Discord Bot** repository. This bot helps manage u
 - **Persistent Settings:** User channel settings are stored in a database for a consistent experience.
 - **Interactive Modals and Views:** Provides an interactive user experience with Discord's UI components.
 - **Persistent Verification Message:** The bot keeps a single verification message in the verification channel — it stores the message ID in `verification_message_id.json` and will reuse that message instead of creating duplicates. It does not currently delete old messages on startup.
+- **Ops & Ready Checks:** Start an op from voice, track attendance every minute, and run ready checks (normal, trap or roll call). Officers confirm the DKP payout at the end.
+- **Squads:** Split an op into squads or ships with capped roles. Members pick a spot or auto-fill; staff move everyone to their squad's voice channel.
+- **DKP Points & Pools:** Members earn DKP for showing up. Each group can have its own pool with its own rules, decay and weekly allowance. Every change is logged.
+- **DKP Auction House:** Bid DKP on loot. The host picks the bid mode per session (open, silent, second-price, fixed price, priority, need/greed or loot council).
 - **Error Handling and Logging:** Gracefully handles permission issues and logs errors for debugging.
 - **🤖 AI-Agent Optimizations:** Structured prompts, schemas, defensive retry patterns, and comprehensive type safety for AI development assistance.
 
@@ -164,6 +168,61 @@ All fields are clickable and presented side-by-side for clarity.
 
 > **Note**: Voice channel settings are automatically presented via an interactive interface when you create a channel. Use `/voice list` to view your current settings.
 
+#### Ops Commands (`/op` group)
+
+| Command | Description | Required Role | Usage |
+|---------|-------------|---------------|-------|
+| `/op start` | Start an op; voice attendance is tracked from now | Staff+ | `/op start name:Escort channel:#Op-Lobby pool:Main` |
+| `/op readycheck` | Post Ready buttons to everyone in the op (normal, trap or roll call) | Staff+ | `/op readycheck mode:trap` |
+| `/op end` | End the op and post the attendance report; an officer confirms the payout | Staff+ | `/op end` |
+| `/op report` | Show an op's report and CSV again | Staff+ | `/op report op:7` |
+| `/op cancel` | Cancel an op without paying anyone | Moderator+ | `/op cancel op:7` |
+| `/op rule` | Turn a DKP modifier on or off, or change its amount | Discord Manager+ (pool officers: own pool) | `/op rule modifier:afk enabled:true amount:3` |
+| `/op status` · `/op list` · `/op rules` | Live op, recent ops, active modifiers | All users | `/op status` |
+
+#### Squad Commands (`/squad` group)
+
+| Command | Description | Required Role | Usage |
+|---------|-------------|---------------|-------|
+| `/squad setup` | Give the op squads or ships and post the roster card | Staff+ | `/squad setup squads:"Alpha [Medic, Rifle x2], Bravo on Polaris:4"` |
+| `/squad assign` · `/squad remove` | Put a member in a squad and role, or take them out | Staff+ | `/squad assign member:@user squad:Alpha role:Medic` |
+| `/squad autofill` | Fill open spots with everyone in the op's voice channels | Staff+ | `/squad autofill` |
+| `/squad move` | Move everyone in voice to their squad's channel | Staff+ | `/squad move` |
+| `/squad notify` | DM everyone in the op's squads (or one squad) | Staff+ | `/squad notify message:"Form up at Port Olisar"` |
+| `/squad rename` · `ship` · `channel` | Rename a squad, put it on a ship, tie it to a voice channel | Staff+ | `/squad ship squad:Bravo ship:Polaris` |
+| `/squad template-save` · `templates` · `template-delete` | Save, list and delete reusable layouts | Staff+ (delete: Moderator+) | `/squad template-save name:Escort squads:"Alpha:4, Bravo:4"` |
+| `/squad roster` · `/squad dms` | Repost the roster card; turn squad DMs on or off for yourself | All users | `/squad dms setting:on` |
+
+#### DKP Commands (`/dkp` group)
+
+| Command | Description | Required Role | Usage |
+|---------|-------------|---------------|-------|
+| `/dkp balance` | Your DKP and rank in every pool (or one) | All users | `/dkp balance` |
+| `/dkp leaderboard` | Top DKP holders in a pool | All users | `/dkp leaderboard pool:Main` |
+| `/dkp history` | Recent DKP changes (others' history needs staff) | All users | `/dkp history` |
+| `/dkp rules` · `/dkp schedule` · `/dkp pool list` | A pool's rules, next weekly decay/allowance, all pools | All users | `/dkp rules pool:Main` |
+| `/dkp award` · `/dkp subtract` | Add or remove DKP with a reason | Moderator+ | `/dkp award member:@user amount:10 reason:"Recruiting"` |
+| `/dkp award-voice` | Award DKP to everyone in a voice channel | Moderator+ | `/dkp award-voice channel:#Op-Lobby amount:10 reason:"Op"` |
+| `/dkp undo` | Reverse a DKP entry; the original stays in history | Moderator+ | `/dkp undo entry:42` |
+| `/dkp pool create` · `edit` · `archive` | Manage separate pools for each group | Discord Manager+ | `/dkp pool create name:Ironclad officer_role:@Ironclad-Officer` |
+
+#### Auction House Commands (`/auction` group)
+
+| Command | Description | Required Role | Usage |
+|---------|-------------|---------------|-------|
+| `/auction list` · `/auction info` | Open auctions, or one auction's details and bids | All users | `/auction info auction:12` |
+| `/auction bid` | Bid DKP (or use the buttons on the listing) | All users | `/auction bid auction:12 amount:150` |
+| `/auction wallet` | Your DKP, what your bids hold, leading or outbid | All users | `/auction wallet` |
+| `/auction withdraw` | Take back a sealed bid, roll or interest | All users | `/auction withdraw auction:12` |
+| `/auction session start` · `end` · `status` | Start a loot session in its own thread and pick the bid mode once; end posts a summary and archives the thread | Moderator+ or auction host (status: all users) | `/auction session start pool:Main op:7` |
+| `/auction create` | List an item. In a session thread it runs 5 min (quick); in a channel 24h by default, up to 14 days (long) | Moderator+ or auction host | `/auction create item:"Pure Carinite" min_bid:50` |
+| `/auction close` · `cancel` · `pick` | End now and charge the winner, cancel, or pick a loot council winner | Moderator+ or auction host | `/auction close auction:12` |
+| `/auction panel` · `settings` · `preset-delete` · `host-role` | Post the Auction House panel, set a pool's default mode and floor, manage presets and host roles | Moderator+ | `/auction host-role role:@Event-Coordinator` |
+
+> **Quick vs long auctions**: quick ones run in the session thread with a live line for every bid; long ones sit in the channel for days. The `/auction panel` board shows both, under "Live now" and "Long auctions".
+
+> **Tip**: `/help` in Discord only shows the commands your role can use.
+
 #### Configuration Examples
 
 **Setting Voice Cooldown:**
@@ -311,6 +370,7 @@ The bot includes a comprehensive web admin dashboard for managing and monitoring
 - **Dashboard Overview**: View verification statistics and active voice channels
 - **User Management**: Search, recheck, and export verification records by user ID, RSI handle, or community moniker
 - **Voice Channel Management**: View and search voice channels by user ID, with moderator-level reset capabilities
+- **DKP & Ops**: DKP leaderboard, pools, op payouts and a drag-and-drop squad board for Staff+; Discord Manager+ can edit pool rules. CSV export included
 - **Permission-Aware UI**: Buttons hidden for users without required permissions
 
 ### Quick Start
