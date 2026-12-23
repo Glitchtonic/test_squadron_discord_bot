@@ -98,11 +98,11 @@ async def update_verification_status(
 ### Type-Safe Configuration Access
 
 ```python
-from config.config_loader import Config
+from config.config_loader import ConfigLoader
 
 def get_role_id(role_name: str) -> int | None:
     """Get role ID with type safety."""
-    roles = Config.get('roles', {})
+    roles = ConfigLoader.get('roles', {})
     role_id = roles.get(role_name)
     
     if role_id is None:

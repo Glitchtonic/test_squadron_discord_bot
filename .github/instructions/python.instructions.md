@@ -92,6 +92,6 @@ except Exception as e:
 
 - No `eval()` / `exec()` — never
 - No `shell=True` in subprocess calls
-- No hardcoded secrets — use `os.environ[]` or `Config.get()`
+- No hardcoded secrets — use `os.environ[]` or `ConfigLoader.get()`
 - Parameterized SQL only — always use `?` placeholders
 - Never log full tokens — mask as `tok_****1234`
