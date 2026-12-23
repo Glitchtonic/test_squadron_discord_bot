@@ -708,13 +708,45 @@ async def autofill(
 ) -> list[tuple[int, int, str | None]]:
     """Place members in open spots (see :func:`plan_autofill`).
 
-    Returns the placements made; members who didn't fit are not in it.
+    Returns the placements made; members who didn't fit, or whose spot was
+    taken by someone else in the meantime, are not in it.
     """
     squads = await list_squads(op_id)
-    plan = plan_autofill(squads, user_ids, role=role, squad_id=squad_id)
-    for user_id, target, seat in plan:
-        await assign(op_id, target, [user_id], actor_id, role=seat)
-    return plan
+    placed: list[tuple[int, int, str | None]] = []
+    for user_id, target, seat in plan_autofill(
+        squads, user_ids, role=role, squad_id=squad_id
+    ):
+        try:
+            await assign(op_id, target, [user_id], actor_id, role=seat)
+        except SquadError:
+            continue
+        placed.append((user_id, target, seat))
+    return placed
+
+
+async def switch(
+    op_id: int, user_id: int, *, role: str | None = None
+) -> tuple[int, str | None]:
+    """Move a member to the best open spot, keeping their old one if none fits.
+
+    Returns the squad ID and role they ended up in.
+
+    Raises:
+        SquadError: No open spot (nothing changes).
+    """
+    squads = await list_squads(op_id)
+    for squad in squads:
+        if user_id in squad.members:
+            squad.members.remove(user_id)
+            squad.seats.pop(user_id, None)
+    plan = plan_autofill(squads, [user_id], role=role)
+    if not plan:
+        raise SquadError(
+            f"No open {role} spot left." if role else "Every squad is full."
+        )
+    _user, squad_id, seat = plan[0]
+    await assign(op_id, squad_id, [user_id], user_id, role=seat)
+    return squad_id, seat
 
 
 async def set_members(

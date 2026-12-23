@@ -25,6 +25,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.dkp.access import fit_lines
 from helpers.decorators import require_permission_level
 from helpers.permissions_helper import PermissionLevel, get_permission_level
 from services import op_squads, ops_service
@@ -37,6 +38,8 @@ logger = get_logger(__name__)
 SQUAD_COLOR = 0x3BA55C
 NO_PINGS = discord.AllowedMentions.none()
 PICKER_TIMEOUT = 300
+MAX_PICKER_MEMBERS = 25  # Discord's limit for one select menu
+MAX_EMBED_TEXT = 5400  # Discord refuses embeds over 6,000 characters in all
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +59,7 @@ def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
         ),
         color=SQUAD_COLOR,
     )
+    room = min(1024, MAX_EMBED_TEXT // max(len(squads), 1))
     for squad in squads:
         if squad.has_roles:
             order = {role: i for i, role in enumerate(dict.fromkeys(squad.roles))}
@@ -82,7 +86,7 @@ def roster_embed(op: Op, squads: list[Squad]) -> discord.Embed:
         icon = "🚀 " if squad.ship else ""
         embed.add_field(
             name=f"{icon}{squad.label} ({len(squad.members)}/{squad.slots}){'' if not squad.full else ' · full'}",
-            value=("\n".join(lines) + channel)[:1024],
+            value=fit_lines(lines, room - len(channel)) + channel,
             inline=True,
         )
     embed.set_footer(text="Officers: Manage roster · /squad assign · /squad move")
@@ -220,6 +224,17 @@ def _placed_text(squads: list[Squad], squad_id: int, role: str | None) -> str:
     return f"**{name}**" + (f" as **{role}**" if role else "")
 
 
+async def _ensure_live(op: Op) -> None:
+    """Pickers stay open for minutes; refuse changes once the op is over.
+
+    Raises:
+        SquadError: The op has ended or was cancelled.
+    """
+    current = await ops_service.get_op(op.id, op.guild_id)
+    if current is None or current.status != ops_service.STATUS_LIVE:
+        raise SquadError("This op is over, so its squads are locked.")
+
+
 class JoinPicker(discord.ui.View):
     """A member picks a squad with a free slot for themselves."""
 
@@ -239,19 +254,12 @@ class JoinPicker(discord.ui.View):
         value = self.select.values[0]
         user_id = interaction.user.id
         try:
+            await _ensure_live(self.op)
             if value == "auto" or value.startswith("role:"):
                 wanted = value.removeprefix("role:") if value != "auto" else None
-                await op_squads.unassign(self.op.id, user_id)
-                plan = await op_squads.autofill(
-                    self.op.id, [user_id], user_id, role=wanted
+                squad_id, role = await op_squads.switch(
+                    self.op.id, user_id, role=wanted
                 )
-                if not plan:
-                    raise SquadError(
-                        f"No open {wanted} spot left."
-                        if wanted
-                        else "Every squad is full."
-                    )
-                _user, squad_id, role = plan[0]
             else:
                 raw_id, _, picked = value.partition(":")
                 squad_id, role = int(raw_id), picked or None
@@ -286,21 +294,33 @@ class ManagePicker(discord.ui.View):
     async def _squad_picked(self, interaction: discord.Interaction) -> None:
         squad = self.squads[int(self.squad_select.values[0])]
         guild = interaction.guild
+        if len(squad.members) > MAX_PICKER_MEMBERS:
+            await interaction.response.edit_message(
+                content=(
+                    f"❌ **{squad.name}** has more than {MAX_PICKER_MEMBERS} members, "
+                    "which is all Discord's picker can show. Use `/squad assign` and "
+                    "`/squad remove`, or the dashboard."
+                ),
+                view=None,
+            )
+            return
+        most = min(squad.slots, MAX_PICKER_MEMBERS)
         defaults = [
             m
             for m in (guild.get_member(u) if guild else None for u in squad.members)
             if m
         ]
         members: discord.ui.UserSelect[Any] = discord.ui.UserSelect(
-            placeholder=f"Members of {squad.name} (up to {squad.slots})",
+            placeholder=f"Members of {squad.name} (up to {most})",
             min_values=0,
-            max_values=squad.slots,
+            max_values=most,
             default_values=defaults,
         )
 
         async def chosen(inner: discord.Interaction) -> None:
             ids = [u.id for u in members.values if not getattr(u, "bot", False)]
             try:
+                await _ensure_live(self.op)
                 added, removed = await op_squads.set_members(
                     self.op.id, squad.id, ids, inner.user.id
                 )
@@ -807,7 +827,10 @@ class SquadCommands(app_commands.Group):
             f"({sum(s.slots for s in t.squads)} slots)"
             for t in saved
         ]
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        embed = discord.Embed(
+            title="Squad templates", description=fit_lines(lines), color=SQUAD_COLOR
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="template-delete", description="Delete a saved squad layout"

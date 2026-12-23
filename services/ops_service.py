@@ -619,7 +619,9 @@ async def respond(
         now=ts,
         already=user_id in existing,
         in_voice=in_voice,
-        in_game=in_game,
+        # "Not ready" is always accepted, or members who can't get in game
+        # would be charged the AFK penalty with no way to answer
+        in_game=in_game or response == "not",
     )
     if op.status != STATUS_LIVE and decision == "ok":
         decision = "closed"
@@ -763,12 +765,15 @@ async def confirm_payout(
     """Pay an ended op: one ledger entry per member, tagged with the op.
 
     AI Notes:
-        The status flips to ``paid`` before the ledger write, inside its own
-        transaction, so two officers pressing Confirm at once can't both
-        pay. If the ledger write then fails, the status is put back to
-        ``ended`` so the payout can be retried.
+        The status change and every ledger entry are one transaction, so two
+        officers pressing Confirm at once can't both pay, and a crash or an
+        error halfway leaves the op unpaid and ready to retry.
     """
     ts = now if now is not None else _now()
+    # Attendance is frozen once an op has ended, so it's safe to read first
+    current = await get_op(op_id, guild_id)
+    reports = await build_report(current) if current is not None else []
+    adjustments: list[DkpAdjustment] = []
     async with Database.get_connection() as db:
         await db.execute("BEGIN IMMEDIATE")
         try:
@@ -783,6 +788,22 @@ async def confirm_payout(
                 raise OpsError("End the op before paying it out.")
             if row[0] != STATUS_ENDED:
                 raise OpsError(f"Op #{op_id} is already {row[0]}.")
+            assert current is not None
+            if current.status != STATUS_ENDED:
+                # It ended between our read and this lock: numbers may be stale
+                raise OpsError(f"Op #{op_id} only just ended. Try again.")
+            adjustments = await dkp_service.apply_entries_in_tx(
+                db,
+                guild_id,
+                [
+                    DkpEntry(r.user_id, r.total, _payout_reason(current, r))
+                    for r in reports
+                ],
+                actor_id,
+                op_id=op_id,
+                balance_cap=current.rules.cap_amount if current.rules.cap_on else None,
+                pool_id=current.pool_id,
+            )
             await db.execute(
                 "UPDATE ops SET status = ?, paid_at = ?, paid_by = ? WHERE id = ?",
                 (STATUS_PAID, ts, actor_id, op_id),
@@ -794,29 +815,6 @@ async def confirm_payout(
 
     op = await get_op(op_id)
     assert op is not None
-    reports = await build_report(op)
-    entries = [
-        DkpEntry(user_id=r.user_id, amount=r.total, reason=_payout_reason(op, r))
-        for r in reports
-        if r.total != 0
-    ]
-    try:
-        adjustments = await dkp_service.apply_entries(
-            guild_id,
-            entries,
-            actor_id,
-            op_id=op.id,
-            balance_cap=op.rules.cap_amount if op.rules.cap_on else None,
-            pool_id=op.pool_id,
-        )
-    except Exception:
-        async with Database.get_connection() as db:
-            await db.execute(
-                "UPDATE ops SET status = ?, paid_at = NULL, paid_by = NULL WHERE id = ?",
-                (STATUS_ENDED, op_id),
-            )
-            await db.commit()
-        raise
     logger.info(
         "Op paid",
         extra={

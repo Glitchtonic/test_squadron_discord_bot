@@ -17,6 +17,7 @@ from discord.ext import commands, tasks
 
 from cogs.dkp.access import (
     can_manage_pool,
+    fit_lines,
     pool_autocomplete,
     pool_label,
     rules_embed,
@@ -827,7 +828,7 @@ class DkpCommands(app_commands.Group):
             desc = f": {p.description}" if p.description else ""
             lines.append(f"**{p.name}**{desc}\n  " + " · ".join(extra))
         embed = discord.Embed(
-            title="💼 DKP pools", description="\n".join(lines), color=DKP_COLOR
+            title="💼 DKP pools", description=fit_lines(lines), color=DKP_COLOR
         )
         embed.set_footer(text="/dkp rules pool:<name> shows a pool's checklist")
         await interaction.response.send_message(
@@ -902,8 +903,6 @@ class DkpCog(commands.Cog):
             for pool in pools:
                 try:
                     rules = await ops_rules.get_rules(guild.id, pool.id)
-                    if not any(dkp_jobs.job_enabled(rules, j) for j in dkp_jobs.JOBS):
-                        continue
                     await dkp_jobs.run_pool_jobs(
                         guild.id,
                         pool.id,

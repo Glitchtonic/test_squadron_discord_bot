@@ -245,6 +245,14 @@ async def update_pool(
         active=current.active if active is None else active,
     )
     async with Database.get_connection() as db:
+        if updated.active and not current.active:
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM dkp_pools WHERE guild_id = ? AND active = 1",
+                (guild_id,),
+            )
+            row = await cursor.fetchone()
+            if row and int(row[0]) >= MAX_POOLS - 1:
+                raise DkpError(f"A server can have at most {MAX_POOLS} pools.")
         try:
             await db.execute(
                 """
@@ -264,6 +272,12 @@ async def update_pool(
             )
         except sqlite3.IntegrityError as exc:
             raise DkpError(f"A pool called '{updated.name}' already exists.") from exc
+        if not updated.active:
+            # A restored pool starts a fresh week instead of decaying at once
+            await db.execute(
+                "DELETE FROM dkp_pool_jobs WHERE guild_id = ? AND pool_id = ?",
+                (guild_id, pool_id),
+            )
         await db.commit()
     logger.info(
         "DKP pool updated",

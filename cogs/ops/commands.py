@@ -723,6 +723,8 @@ class OpsCommands(app_commands.Group):
         await interaction.response.send_message(
             f"Op #{op} ({cancelled.name}) cancelled. No points were paid."
         )
+        for check in await ops_service.list_checks(cancelled.id):
+            self.cog.refresh_soon(check.id, delay=0)
 
 
 # ---------------------------------------------------------------------------
@@ -841,7 +843,11 @@ class OpsCog(commands.Cog):
 
         async def runner() -> None:
             try:
-                await asyncio.sleep(delay)
+                try:
+                    await asyncio.sleep(delay)
+                finally:
+                    # Presses from here on need a refresh of their own
+                    self._refresh_tasks.pop(check_id, None)
                 await self._refresh(check_id)
             except asyncio.CancelledError:
                 raise
@@ -850,8 +856,6 @@ class OpsCog(commands.Cog):
                     "Ready check refresh failed",
                     extra={"check_id": check_id, "error": str(exc)},
                 )
-            finally:
-                self._refresh_tasks.pop(check_id, None)
 
         self._refresh_tasks[check_id] = asyncio.create_task(runner())
 
@@ -1059,12 +1063,19 @@ class OpsCog(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def scan_in_game(self) -> None:
-        """Catch members who were already in game before joining voice."""
+        """Catch members who were already in game before joining voice.
+
+        Also drops ops that were cancelled from the dashboard.
+        """
         for guild_id, ops in list(self._live.items()):
             guild = self.bot.get_guild(guild_id)
-            if guild is None:
+            if guild is None or not ops:
                 continue
-            for op in ops:
+            still_live = {o.id for o in await ops_service.list_ops(guild_id)}
+            for op in list(ops):
+                if op.id not in still_live:
+                    self.untrack(op)
+                    continue
                 for member, _ in voice_members(guild, op.channel_ids):
                     if is_playing(member, op.rules.game_name):
                         await ops_service.mark_in_game(op.id, member.id)

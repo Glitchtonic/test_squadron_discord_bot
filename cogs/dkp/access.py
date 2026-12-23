@@ -64,6 +64,25 @@ def pool_label(pool: Pool) -> str:
     return f"{pool.name} pool"
 
 
+def fit_lines(lines: list[str], limit: int = 4000) -> str:
+    """Join whole lines up to ``limit`` characters, noting how many were cut.
+
+    Discord rejects the whole message when a text is too long, and slicing
+    the joined text can cut a mention or link in half.
+    """
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > limit - 20:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return "\n".join([*kept, f"…and {len(lines) - len(kept)} more"])
+
+
 RULES_COLOR = 0x5865F2
 
 

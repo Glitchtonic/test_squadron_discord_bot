@@ -363,11 +363,17 @@ async def test_create_with_image_attaches_picture(
     image.size = 1000
     image.to_file = AsyncMock(return_value="FILE")
 
+    ix.response.defer = AsyncMock()
+    ix.followup.send = AsyncMock(return_value=SimpleNamespace(id=777, channel=channel))
+
     await group.create.callback(group, ix, "Paint", 10, "1h", 1, "", None, image)  # type: ignore[arg-type]
 
-    msg = _last(ix)
+    # Deferred first: copying the picture can outlast Discord's 3 seconds
+    ix.response.defer.assert_awaited_once_with(ephemeral=False)
+    msg = ix.followup.send.await_args.kwargs
     assert msg["file"] == "FILE"
     assert msg["embed"].image.url == "attachment://item.png"
+    assert (await auctions.list_open_auctions(GUILD_ID))[0].message_id == 777
     image.to_file.assert_awaited_once_with(filename="item.png")
 
 
