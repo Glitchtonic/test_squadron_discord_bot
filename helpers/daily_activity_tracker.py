@@ -9,11 +9,15 @@ Categories tracked:
   • checked   – total users processed (all sources)
   • changed   – users whose profile/roles changed
   • first_time_manual – first-time verifications by a user
-  • recheck   – user-initiated or auto rechecks
+  • recheck   – rechecks a user or admin asked for (excludes auto-checks)
+  • auto      – automatic checks (scheduled rechecks, member rejoins)
   • admin     – admin-triggered actions
 
 Note: admin-triggered rechecks increment **both** ``admin`` and
 ``recheck`` so the daily summary reflects both perspectives.
+
+``checked`` and ``changed`` include auto-checks. ``recheck`` and ``auto``
+never overlap; their sum is the combined recheck total.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ class _GuildCounters:
     changed: int = 0
     first_time_manual: int = 0
     recheck: int = 0
+    auto: int = 0
     admin: int = 0
 
 
@@ -80,9 +85,14 @@ class DailyActivityTracker:
             self._guilds[guild_id].first_time_manual += 1
 
     def record_recheck(self, guild_id: int) -> None:
-        """Record a user or auto recheck."""
+        """Record a recheck requested by a user or admin."""
         with self._data_lock:
             self._guilds[guild_id].recheck += 1
+
+    def record_auto(self, guild_id: int) -> None:
+        """Record an automatic check."""
+        with self._data_lock:
+            self._guilds[guild_id].auto += 1
 
     def record_admin(self, guild_id: int) -> None:
         """Record an admin-triggered action."""
@@ -107,6 +117,7 @@ class DailyActivityTracker:
                     "changed": c.changed,
                     "first_time_manual": c.first_time_manual,
                     "recheck": c.recheck,
+                    "auto": c.auto,
                     "admin": c.admin,
                 }
                 if any(v > 0 for v in totals.values()):
@@ -124,5 +135,6 @@ class DailyActivityTracker:
                 "changed": c.changed,
                 "first_time_manual": c.first_time_manual,
                 "recheck": c.recheck,
+                "auto": c.auto,
                 "admin": c.admin,
             }
