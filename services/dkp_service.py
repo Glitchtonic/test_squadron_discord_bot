@@ -291,44 +291,18 @@ async def apply_entries(
         the cap. Zero-amount entries are skipped, so the result can be
         shorter than ``entries``. Each member may appear once.
     """
-    seen: set[int] = set()
-    cleaned: list[tuple[DkpEntry, str]] = []
-    for entry in entries:
-        if entry.user_id in seen:
-            raise DkpError(f"Member {entry.user_id} appears twice in one payout.")
-        seen.add(entry.user_id)
-        if entry.amount == 0:
-            continue
-        cleaned.append((entry, _validate(entry.amount, entry.reason)))
-
-    results: list[DkpAdjustment] = []
-    if not cleaned:
-        return results
     async with Database.get_connection() as db:
         await db.execute("BEGIN IMMEDIATE")
         try:
-            for entry, reason in cleaned:
-                before = await _balance_in_tx(db, guild_id, pool_id, entry.user_id)
-                amount = entry.amount
-                if amount < 0:
-                    amount = -min(-amount, max(before, 0))
-                elif balance_cap is not None:
-                    amount = max(0, min(amount, balance_cap - before))
-                if amount == 0:
-                    continue
-                results.append(
-                    await _apply_in_tx(
-                        db,
-                        guild_id=guild_id,
-                        user_id=entry.user_id,
-                        amount=amount,
-                        reason=reason,
-                        actor_id=actor_id,
-                        allow_negative=False,
-                        op_id=op_id,
-                        pool_id=pool_id,
-                    )
-                )
+            results = await apply_entries_in_tx(
+                db,
+                guild_id,
+                entries,
+                actor_id,
+                op_id=op_id,
+                balance_cap=balance_cap,
+                pool_id=pool_id,
+            )
             await db.commit()
         except Exception:
             await db.rollback()
@@ -344,6 +318,57 @@ async def apply_entries(
             "entries": len(results),
         },
     )
+    return results
+
+
+async def apply_entries_in_tx(
+    db: aiosqlite.Connection,
+    guild_id: int,
+    entries: list[DkpEntry],
+    actor_id: int,
+    *,
+    op_id: int | None = None,
+    balance_cap: int | None = None,
+    pool_id: int = MAIN_POOL_ID,
+) -> list[DkpAdjustment]:
+    """:func:`apply_entries` inside the caller's open write transaction.
+
+    The caller commits or rolls back, so points can move together with
+    another change (marking an op paid, for example).
+    """
+    seen: set[int] = set()
+    cleaned: list[tuple[DkpEntry, str]] = []
+    for entry in entries:
+        if entry.user_id in seen:
+            raise DkpError(f"Member {entry.user_id} appears twice in one payout.")
+        seen.add(entry.user_id)
+        if entry.amount == 0:
+            continue
+        cleaned.append((entry, _validate(entry.amount, entry.reason)))
+
+    results: list[DkpAdjustment] = []
+    for entry, reason in cleaned:
+        before = await _balance_in_tx(db, guild_id, pool_id, entry.user_id)
+        amount = entry.amount
+        if amount < 0:
+            amount = -min(-amount, max(before, 0))
+        elif balance_cap is not None:
+            amount = max(0, min(amount, balance_cap - before))
+        if amount == 0:
+            continue
+        results.append(
+            await _apply_in_tx(
+                db,
+                guild_id=guild_id,
+                user_id=entry.user_id,
+                amount=amount,
+                reason=reason,
+                actor_id=actor_id,
+                allow_negative=False,
+                op_id=op_id,
+                pool_id=pool_id,
+            )
+        )
     return results
 
 

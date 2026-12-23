@@ -2,7 +2,8 @@
 
 Each job runs at most once a week per pool. The first time a job is seen
 switched on, its clock starts without paying or charging anything, so
-turning decay on never takes points immediately.
+turning decay on never takes points immediately. Switching a job off clears
+its clock, so the same holds when it is switched back on later.
 
 Activity comes from the metrics database (voice sessions, game sessions and
 message counts in 3-minute buckets, never message content). If metrics are
@@ -269,6 +270,16 @@ async def _claim(
         return bool(cursor.rowcount == 1)
 
 
+async def clear_clock(guild_id: int, pool_id: int, job: str) -> None:
+    """Forget when a job last ran, so it starts a fresh week when next on."""
+    async with Database.get_connection() as db:
+        await db.execute(
+            "DELETE FROM dkp_pool_jobs WHERE guild_id = ? AND pool_id = ? AND job = ?",
+            (guild_id, pool_id, job),
+        )
+        await db.commit()
+
+
 async def _unclaim(
     guild_id: int, pool_id: int, job: str, previous: int | None, now: int
 ) -> None:
@@ -311,6 +322,8 @@ async def run_pool_jobs(
     result = JobRun()
     for job in JOBS:
         if not job_enabled(rules, job):
+            if job in runs:
+                await clear_clock(guild_id, pool_id, job)
             continue
         previous = runs.get(job)
         if previous is None and not force:

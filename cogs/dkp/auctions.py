@@ -21,7 +21,7 @@ from helpers.decorators import require_permission_level
 from helpers.permissions_helper import PermissionLevel, get_permission_level
 from services import auction_modes as modes
 from services import dkp_auction_service as auctions
-from services import dkp_pools
+from services import dkp_pools, ops_service
 from services.auction_modes import BidSettings
 from services.dkp_auction_service import (
     MAX_DESCRIPTION_LENGTH,
@@ -651,11 +651,7 @@ class AuctionPicker(discord.ui.Select[Any]):
             discord.SelectOption(
                 label=f"#{a.id} {a.item_name}"[:100],
                 value=str(a.id),
-                description=(
-                    f"High bid {highs[a.id]:,} DKP"
-                    if a.id in highs
-                    else f"Starts at {a.min_bid:,} DKP"
-                )[:100],
+                description=_price_text(a, highs, bold=False).capitalize()[:100],
             )
             for a in open_auctions[:25]
         ]
@@ -715,16 +711,28 @@ def panel_view() -> discord.ui.View:
 async def _highs(open_auctions: list[Auction]) -> dict[int, int]:
     highs: dict[int, int] = {}
     for a in open_auctions:
+        if a.settings.sealed:
+            continue  # sealed amounts stay secret until the auction closes
         high = await auctions.get_high_bid(a.id)
         if high is not None:
             highs[a.id] = high.amount
     return highs
 
 
+def _price_text(a: Auction, highs: dict[int, int], *, bold: bool = True) -> str:
+    """What an open auction costs right now, without revealing sealed bids."""
+    mark = "**" if bold else ""
+    if not a.settings.takes_amounts:
+        return f"price {mark}{a.price:,}{mark}" if a.price else "free"
+    if a.settings.sealed:
+        return f"sealed bids, min {mark}{a.min_bid:,}{mark}"
+    if a.id in highs:
+        return f"high {mark}{highs[a.id]:,}{mark}"
+    return f"starts {mark}{a.min_bid:,}{mark}"
+
+
 def _panel_line(a: Auction, highs: dict[int, int]) -> str:
-    price = (
-        f"high **{highs[a.id]:,}**" if a.id in highs else f"starts **{a.min_bid:,}**"
-    )
+    price = _price_text(a, highs)
     url = listing_url(a)
     name = f"[{a.item_name}]({url})" if url else a.item_name
     return f"`#{a.id}` {name} · {price} · ends <t:{a.ends_at}:R>"
@@ -804,6 +812,22 @@ async def send_browser(interaction: discord.Interaction) -> None:
     )
 
 
+def _my_bid_text(bid: auctions.MemberBid) -> tuple[str, str]:
+    """A member's entry and how it stands, without revealing sealed bids."""
+    settings = bid.auction.settings
+    if not settings.takes_amounts:
+        entry = _KIND_LABEL.get(bid.kind, bid.kind)
+        if bid.auction.awaiting_pick:
+            return entry, "⚖️ Officers are picking"
+        return entry, "🎟️ Entered"
+    entry = f"your bid {bid.my_bid:,}"
+    if settings.sealed:
+        return entry, "🤫 Sealed until close"
+    if bid.leading:
+        return entry, "🟢 Leading"
+    return entry, f"🔴 Outbid (high {bid.high_bid:,})"
+
+
 async def send_my_bids(interaction: discord.Interaction) -> None:
     """Private summary of the member's DKP and their bids."""
     guild = interaction.guild
@@ -820,12 +844,13 @@ async def send_my_bids(interaction: discord.Interaction) -> None:
     if mine:
         lines = []
         for b in mine:
-            state = "🟢 Leading" if b.leading else f"🔴 Outbid (high {b.high_bid:,})"
+            entry, state = _my_bid_text(b)
             url = listing_url(b.auction)
             name = f"[{b.auction.item_name}]({url})" if url else b.auction.item_name
             lines.append(
-                f"`#{b.auction.id}` {name} · your bid {b.my_bid:,} · {state} · "
-                f"ends <t:{b.auction.ends_at}:R>"
+                f"`#{b.auction.id}` {name} · {entry} · {state} · "
+                + ("closed" if b.auction.awaiting_pick else "ends")
+                + f" <t:{b.auction.ends_at}:R>"
             )
         embed.description = "\n".join(lines)[:4000]
     else:
@@ -887,10 +912,39 @@ async def can_host(bot: Any, interaction: discord.Interaction) -> bool:
     return any(role.id in host_ids for role in getattr(member, "roles", []))
 
 
+async def _auction_channel(client: Any, channel_id: int) -> Any:
+    """The channel or thread an auction runs in, reopening an archived thread.
+
+    AI Notes:
+        Discord archives idle threads and discord.py then drops them from its
+        cache, so ``get_channel`` returns None and edits are refused. Without
+        this, an item that outlives its thread would close without a result.
+    """
+    channel = client.get_channel(channel_id)
+    if channel is None and hasattr(client, "fetch_channel"):
+        try:
+            channel = await client.fetch_channel(channel_id)
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Couldn't fetch auction channel",
+                extra={"channel_id": channel_id, "error": str(exc)},
+            )
+            return None
+    if isinstance(channel, discord.Thread) and channel.archived:
+        try:
+            channel = await channel.edit(archived=False)
+        except discord.HTTPException as exc:
+            logger.warning(
+                "Couldn't reopen auction thread",
+                extra={"channel_id": channel_id, "error": str(exc)},
+            )
+    return channel
+
+
 async def refresh_auction_message(client: Any, auction: Auction) -> None:
     """Re-render the auction's posted message. Failures are logged, not raised."""
     channel = (
-        client.get_channel(auction.channel_id)
+        await _auction_channel(client, auction.channel_id)
         if auction.channel_id is not None and auction.message_id is not None
         else None
     )
@@ -1108,7 +1162,7 @@ async def announce_close(client: Any, result: CloseResult) -> None:
     await refresh_auction_message(client, auction)
     if auction.channel_id is None:
         return
-    channel = client.get_channel(auction.channel_id)
+    channel = await _auction_channel(client, auction.channel_id)
     if channel is None or not hasattr(channel, "send"):
         return
     view: discord.ui.View | None = None
@@ -1521,11 +1575,11 @@ class CustomSettingsView(discord.ui.View):
         self.add_item(
             _SettingSelect(self, "who", "Who can bid", _WHO_OPTIONS, _who_value(s), 3)
         )
-        start = discord.ui.Button(
+        start: discord.ui.Button[Any] = discord.ui.Button(
             label="Start session", style=discord.ButtonStyle.success, row=4
         )
         start.callback = self._start  # type: ignore[method-assign]
-        save = discord.ui.Button(
+        save: discord.ui.Button[Any] = discord.ui.Button(
             label="Save as preset & start", style=discord.ButtonStyle.primary, row=4
         )
         save.callback = self._save  # type: ignore[method-assign]
@@ -1651,7 +1705,7 @@ async def _wrap_up_thread(
     try:
         if interaction.channel is None or interaction.channel.id != thread.id:
             await thread.send(embed=summary, allowed_mentions=NO_PINGS)
-        if not any(a.is_open for a in listed):
+        if not any(a.is_open or a.awaiting_pick for a in listed):
             await thread.edit(archived=True)
     except discord.HTTPException as exc:
         logger.warning(
@@ -1830,6 +1884,8 @@ class AuctionCommands(app_commands.Group):
                 return
             image_filename = f"item.{ext}"
         try:
+            if op is not None and await ops_service.get_op(op, guild.id) is None:
+                raise auctions.AuctionError(f"No op #{op} in this server.")
             session = await auctions.get_open_session(guild.id, target.id)
             if pool is not None:
                 pool_id = (await dkp_pools.find_pool(guild.id, pool)).id
@@ -1876,10 +1932,21 @@ class AuctionCommands(app_commands.Group):
         view = auction_view(auction)
         extra: dict[str, Any] = {}
         message: discord.Message
+        deferred = image is not None
         try:
             if image is not None and image_filename is not None:
+                # Copying the picture can take longer than Discord's 3 seconds
+                await interaction.response.defer(ephemeral=channel is not None)
                 extra["file"] = await image.to_file(filename=image_filename)
-            if channel is None:
+            if channel is None and deferred:
+                message = await interaction.followup.send(
+                    embed=embed,
+                    view=view,
+                    allowed_mentions=NO_PINGS,
+                    wait=True,
+                    **extra,
+                )
+            elif channel is None:
                 await interaction.response.send_message(
                     embed=embed, view=view, allowed_mentions=NO_PINGS, **extra
                 )
@@ -1888,10 +1955,11 @@ class AuctionCommands(app_commands.Group):
                 message = await channel.send(
                     embed=embed, view=view, allowed_mentions=NO_PINGS, **extra
                 )
-                await interaction.response.send_message(
-                    f"✅ Auction #{auction.id} posted in {channel.mention}.",
-                    ephemeral=True,
-                )
+                posted = f"✅ Auction #{auction.id} posted in {channel.mention}."
+                if deferred:
+                    await interaction.followup.send(posted, ephemeral=True)
+                else:
+                    await interaction.response.send_message(posted, ephemeral=True)
         except discord.HTTPException as exc:
             await auctions.cancel_auction(guild.id, auction.id, interaction.user.id)
             logger.warning(
@@ -1899,11 +1967,11 @@ class AuctionCommands(app_commands.Group):
                 extra=get_interaction_extra(interaction, auction_id=auction.id),
                 exc_info=exc,
             )
-            if not interaction.response.is_done():
-                await interaction.response.send_message(
-                    "❌ I couldn't post in that channel, so the auction was cancelled.",
-                    ephemeral=True,
-                )
+            failed = "❌ I couldn't post in that channel, so the auction was cancelled."
+            if deferred:
+                await interaction.followup.send(failed, ephemeral=True)
+            elif not interaction.response.is_done():
+                await interaction.response.send_message(failed, ephemeral=True)
             return
         await auctions.set_message(guild.id, auction.id, message.channel.id, message.id)
         await refresh_panel(interaction.client, guild.id)
@@ -1944,6 +2012,8 @@ class AuctionCommands(app_commands.Group):
             return
         try:
             found = await dkp_pools.find_pool(guild.id, pool)
+            if op is not None and await ops_service.get_op(op, guild.id) is None:
+                raise auctions.AuctionError(f"No op #{op} in this server.")
         except DkpError as exc:
             await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
             return
@@ -2158,7 +2228,16 @@ class AuctionCommands(app_commands.Group):
         except DkpError as exc:
             await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
             return
-        if result.winner_id is not None:
+        if result.auction.awaiting_pick:
+            msg = (
+                f"✅ Closed auction #{auction} to new entries. Pick the winner with "
+                "**Pick winner** or `/auction pick`; nobody is charged until then."
+            )
+        elif result.winner_id is not None and not result.price:
+            msg = (
+                f"✅ Closed auction #{auction}: <@{result.winner_id}> gets it for free."
+            )
+        elif result.winner_id is not None:
             msg = (
                 f"✅ Closed auction #{auction}: <@{result.winner_id}> pays "
                 f"{result.price:,} DKP (entry #{result.transaction_id})."
@@ -2221,11 +2300,9 @@ class AuctionCommands(app_commands.Group):
             )
             return
         lines = []
+        highs = await _highs(open_auctions)
         for a in open_auctions:
-            high = await auctions.get_high_bid(a.id)
-            price = (
-                f"high **{high.amount:,}**" if high else f"starts at **{a.min_bid:,}**"
-            )
+            price = _price_text(a, highs)
             link = (
                 f" · [view](https://discord.com/channels/{guild.id}/{a.channel_id}/{a.message_id})"
                 if a.channel_id and a.message_id
