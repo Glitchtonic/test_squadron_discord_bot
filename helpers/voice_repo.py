@@ -191,6 +191,40 @@ async def list_permissions(
     return [dict(row) for row in rows]
 
 
+async def delete_permission_entry(
+    user_id: int,
+    target_id: int,
+    target_type: str,
+    guild_id: int,
+    jtc_channel_id: int,
+) -> bool:
+    """
+    Delete an owner's saved permit/reject entry for one target.
+
+    Args:
+        user_id: The channel owner's Discord user ID
+        target_id: The permitted or rejected user or role ID
+        target_type: The type of target ("user" or "role")
+        guild_id: The Discord guild ID
+        jtc_channel_id: The join-to-create channel ID
+
+    Returns:
+        True if an entry existed and was deleted
+    """
+    from services.db.repository import BaseRepository
+
+    async with BaseRepository.transaction() as db:
+        cursor = await db.execute(
+            """
+            DELETE FROM channel_permissions
+            WHERE user_id = ? AND target_id = ? AND target_type = ?
+              AND guild_id = ? AND jtc_channel_id = ?
+            """,
+            (user_id, target_id, target_type, guild_id, jtc_channel_id),
+        )
+        return cursor.rowcount > 0
+
+
 async def set_feature_row(
     table_name: str,
     user_id: int,

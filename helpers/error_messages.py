@@ -57,6 +57,10 @@ def format_user_error(code: str, **kwargs) -> str:
         "NO_JTC_CONFIGURED": "❌ **System not set up**\nNo join-to-create channels are configured for this server.",
         "JTC_NOT_FOUND": "❌ **Setup issue**\nThe join-to-create channel wasn't found.",
         "CREATION_FAILED": "❌ **Creation failed**\nFailed to create voice channel. Please try again.",
+        "BOT_PERMISSION": "❌ **Bot can't do that**\nTEST Clanker is missing permissions on this channel. Ask an admin.",
+        "CANNOT_MUTE": "❌ **Can't mute that user**\nYou can't mute yourself, the bot or a server administrator.",
+        "NO_TARGET": "❌ **Nobody selected**\nPick a user or role. Use Unlock in the channel menu for a locked channel.",
+        "NOTHING_TO_REMOVE": "❌ **Nothing to remove**\nThere is no permit, reject or mute set for them.",
     }
 
     # Log warning if unknown error code is used
@@ -100,6 +104,9 @@ def format_user_success(code: str, **kwargs) -> str:
         "CLAIMED": "✅ **Channel claimed**\nYou now own {channel_mention}.",
         "TRANSFERRED": "✅ **Ownership transferred**\n{user_mention} now owns {channel_mention}.",
         "CREATED": "✅ **Channel created**\nWelcome to {channel_mention}!",
+        "MUTED": "✅ **User muted**\n{user_mention} can no longer speak in {channel_mention}.",
+        "MUTED_ON_JOIN": "✅ **Mute set**\n{user_mention} can't speak the next time they join {channel_mention}.",
+        "RESTRICTION_REMOVED": "✅ **Restriction removed**\nCleared for {user_mention} in {channel_mention}.",
         "SETUP_COMPLETE": "✅ **Setup complete**\nVoice system is ready to use.",
     }
 

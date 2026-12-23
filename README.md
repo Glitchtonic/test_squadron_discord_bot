@@ -65,6 +65,7 @@ The bot requires specific Discord permissions to function properly. **Do not gra
 - **Manage Channels** - Create/delete voice channels and manage categories
 - **Connect** - Connect to voice channels
 - **Move Members** - Move users between voice channels
+- **Speak** - Needed for `/voice mute` (a bot can only change permissions it has itself)
 - **Change Nickname** - Update user nicknames during verification
 - **Manage Nicknames** - Update other users' nicknames
 
@@ -159,6 +160,8 @@ All fields are clickable and presented side-by-side for clarity.
 | `/voice list` | List all custom permissions and settings in your voice channel | Voice channel owners | `/voice list` |
 | `/voice claim` | Claim ownership of a voice channel if the original owner left | All users | `/voice claim` |
 | `/voice transfer` | Transfer ownership of your voice channel to another user | Voice channel owners | `/voice transfer user:@username` |
+| `/voice mute` | Mute a user in your voice channel without them rejoining | Voice channel owners | `/voice mute user:@username` |
+| `/voice remove` | Clear a permit, reject or mute without permitting anyone | Voice channel owners | `/voice remove user:@username` |
 | `/voice help` | Show help information for voice commands | All users | `/voice help` |
 | `/voice owner` | List all voice channels managed by the bot and their owners | Any member | `/voice owner` |
 

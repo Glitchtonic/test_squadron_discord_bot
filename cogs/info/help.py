@@ -60,6 +60,18 @@ ALL_COMMANDS = [
         category="Voice",
     ),
     BotCommand(
+        name="/voice mute <user>",
+        description="Mute a user in your voice channel right away.",
+        permission_level=PermissionLevel.USER,
+        category="Voice",
+    ),
+    BotCommand(
+        name="/voice remove [user] [role]",
+        description="Clear a permit, reject or mute from your voice channel.",
+        permission_level=PermissionLevel.USER,
+        category="Voice",
+    ),
+    BotCommand(
         name="/voice help",
         description="Show help for voice commands.",
         permission_level=PermissionLevel.USER,
