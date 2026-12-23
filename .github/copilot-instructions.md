@@ -9,10 +9,10 @@ A Discord bot for managing TEST Squadron Star Citizen community — RSI profile 
 ## Architecture
 
 - `bot.py` / `bot.pyi` — Main bot class (`MyBot`). See `.pyi` stub for exact attribute types.
-- `cogs/` — Discord.py command modules (admin, info, metrics, verification, voice)
+- `cogs/` — Discord.py command modules (admin, info, metrics, tickets, verification, voice)
 - `helpers/` — Utility modules (reusable logic, no Discord state)
 - `services/` — Business logic layer and database access (`services/db/`)
-- `config/` — YAML-based configuration via `Config.get()`
+- `config/` — YAML-based configuration via `ConfigLoader.get()`
 - `verification/` — RSI profile verification logic
 - `web/backend/` — FastAPI dashboard API
 - `prompts/` — AI agent context docs & JSON schemas (read `prompts/system/development_guide.md` for full patterns)
@@ -80,12 +80,12 @@ async def update_record(user_id: int, data: str) -> bool:
         return False
 ```
 
-### Config Access — Type-safe via `Config.get()`
+### Config Access — Type-safe via `ConfigLoader.get()`
 
 ```python
-from config.config_loader import Config
+from config.config_loader import ConfigLoader
 
-role_id: int | None = Config.get("roles", {}).get("member")
+role_id: int | None = ConfigLoader.get("roles", {}).get("member")
 ```
 
 ## Testing Requirements

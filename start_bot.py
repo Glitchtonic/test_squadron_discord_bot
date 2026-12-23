@@ -3,8 +3,7 @@
 Startup script for the Discord bot.
 
 Usage:
-  python start_bot.py              # Run original bot (production)
-  python start_bot.py --refactored # Run refactored bot (new architecture)
+  python start_bot.py
 """
 
 import subprocess

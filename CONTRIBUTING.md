@@ -26,6 +26,16 @@ pip install -r requirements.txt -r requirements-dev.txt
 pre-commit install
 ```
 
+To add or change a dependency, edit one file:
+
+| Dependency of | File |
+|---------------|------|
+| The bot | `requirements.txt` |
+| Tests and dev tools | `requirements-dev.txt` |
+| The dashboard backend | `web/backend/requirements.txt` |
+
+`pyproject.toml` reads the first two, so don't list dependencies there.
+
 ### 3. Write Code
 
 Follow these rules — **enforced by pre-commit hooks and CI**:
@@ -88,7 +98,7 @@ pytest web/backend/tests/ -v # Run backend tests
 - **Docstrings** with `AI Notes:` section for non-obvious logic
 - **Logging** via `logging.getLogger(__name__)` — use `logger.exception()` for errors
 - **Database** via `async with Database.get_connection() as db:` — single-transaction commits
-- **Config** via `Config.get("key", default)` — never hardcode values from config.yaml
+- **Config** via `ConfigLoader.get("key", default)` — never hardcode values from config.yaml
 
 ## AI Coding Assistant Guidelines
 

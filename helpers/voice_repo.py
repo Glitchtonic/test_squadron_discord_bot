@@ -16,6 +16,18 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 ORPHAN_OWNER_ID = 0
 
+# Tables holding a user's saved settings, all scoped by guild, JTC and user.
+USER_SETTINGS_TABLES = (
+    "channel_settings",
+    "channel_permissions",
+    "channel_ptt_settings",
+    "channel_priority_speaker_settings",
+    "channel_soundboard_settings",
+)
+
+# Saved settings rows by table name.
+SavedVoiceSettings = dict[str, list[dict[str, Any]]]
+
 
 async def get_user_channel_id(
     owner_id: int, guild_id: int, jtc_channel_id: int
@@ -189,6 +201,40 @@ async def list_permissions(
         (user_id, guild_id, jtc_channel_id),
     )
     return [dict(row) for row in rows]
+
+
+async def delete_permission_entry(
+    user_id: int,
+    target_id: int,
+    target_type: str,
+    guild_id: int,
+    jtc_channel_id: int,
+) -> bool:
+    """
+    Delete an owner's saved permit/reject entry for one target.
+
+    Args:
+        user_id: The channel owner's Discord user ID
+        target_id: The permitted or rejected user or role ID
+        target_type: The type of target ("user" or "role")
+        guild_id: The Discord guild ID
+        jtc_channel_id: The join-to-create channel ID
+
+    Returns:
+        True if an entry existed and was deleted
+    """
+    from services.db.repository import BaseRepository
+
+    async with BaseRepository.transaction() as db:
+        cursor = await db.execute(
+            """
+            DELETE FROM channel_permissions
+            WHERE user_id = ? AND target_id = ? AND target_type = ?
+              AND guild_id = ? AND jtc_channel_id = ?
+            """,
+            (user_id, target_id, target_type, guild_id, jtc_channel_id),
+        )
+        return bool(cursor.rowcount > 0)
 
 
 async def set_feature_row(
@@ -478,6 +524,75 @@ async def get_stale_voice_entries(cutoff_time: int) -> list[tuple[int, int, int]
         (cutoff_time,),
     )
     return [(row[0], row[1], row[2]) for row in rows]
+
+
+async def snapshot_user_voice_settings(
+    guild_id: int, jtc_channel_id: int, user_id: int
+) -> SavedVoiceSettings:
+    """
+    Read every saved voice setting a user has for one join-to-create channel.
+
+    Args:
+        guild_id: The Discord guild ID
+        jtc_channel_id: The join-to-create channel ID
+        user_id: The Discord user ID
+
+    Returns:
+        Rows by table name; tables without rows are left out
+    """
+    from services.db.repository import BaseRepository
+
+    snapshot: SavedVoiceSettings = {}
+    async with BaseRepository.transaction() as db:
+        for table in USER_SETTINGS_TABLES:
+            cursor = await db.execute(
+                f"""
+                SELECT * FROM {table}
+                WHERE user_id = ? AND guild_id = ? AND jtc_channel_id = ?
+                """,
+                (user_id, guild_id, jtc_channel_id),
+            )
+            columns = [desc[0] for desc in cursor.description]
+            rows = await cursor.fetchall()
+            if rows:
+                snapshot[table] = [dict(zip(columns, row, strict=True)) for row in rows]
+    return snapshot
+
+
+async def replace_user_voice_settings(
+    guild_id: int,
+    jtc_channel_id: int,
+    user_id: int,
+    snapshot: SavedVoiceSettings,
+) -> None:
+    """
+    Replace a user's saved voice settings for one join-to-create channel.
+
+    Args:
+        guild_id: The Discord guild ID
+        jtc_channel_id: The join-to-create channel ID
+        user_id: The Discord user ID
+        snapshot: Rows from snapshot_user_voice_settings; empty clears everything
+    """
+    from services.db.repository import BaseRepository
+
+    async with BaseRepository.transaction() as db:
+        for table in USER_SETTINGS_TABLES:
+            await db.execute(
+                f"""
+                DELETE FROM {table}
+                WHERE user_id = ? AND guild_id = ? AND jtc_channel_id = ?
+                """,
+                (user_id, guild_id, jtc_channel_id),
+            )
+            for row in snapshot.get(table, []):
+                await db.execute(
+                    f"""
+                    INSERT INTO {table} ({", ".join(row)})
+                    VALUES ({", ".join("?" for _ in row)})
+                    """,
+                    tuple(row.values()),
+                )
 
 
 async def cleanup_user_voice_data(

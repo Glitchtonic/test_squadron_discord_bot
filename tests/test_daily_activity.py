@@ -183,7 +183,7 @@ class TestTrackDailyActivity:
         assert data["checked"] == 1
         assert data["changed"] == 0
 
-    def test_auto_check_classified_as_recheck(self):
+    def test_auto_check_classified_as_auto(self):
         _track_daily_activity(
             3,
             EventType.AUTO_CHECK,
@@ -191,9 +191,26 @@ class TestTrackDailyActivity:
             {"status_before": "main", "status_after": "main"},
         )
         data = DailyActivityTracker.get().peek(3)
-        assert data["recheck"] == 1
+        assert data["auto"] == 1
+        assert data["recheck"] == 0
+        assert data["checked"] == 1
         assert data["admin"] == 0
         assert data["first_time_manual"] == 0
+
+    def test_recheck_plus_auto_equals_old_combined_total(self):
+        """Every recheck lands in exactly one of the two buckets."""
+        events = [
+            (EventType.AUTO_CHECK, InitiatorKind.AUTO),
+            (EventType.AUTO_CHECK, InitiatorKind.AUTO),
+            (EventType.RECHECK, InitiatorKind.USER),
+            (EventType.RECHECK, InitiatorKind.ADMIN),
+        ]
+        for event, kind in events:
+            _track_daily_activity(9, event, {"kind": kind}, None)
+        data = DailyActivityTracker.get().peek(9)
+        assert data["auto"] == 2
+        assert data["recheck"] == 2
+        assert data["auto"] + data["recheck"] == len(events) == data["checked"]
 
     def test_user_recheck(self):
         _track_daily_activity(
@@ -386,6 +403,8 @@ class TestDailyLeadershipSummary:
         tracker.record_check(100, changed=False)
         tracker.record_first_time_manual(100)
         tracker.record_recheck(100)
+        for _ in range(3):
+            tracker.record_auto(100)
         tracker.record_admin(100)
 
         mock_channel = AsyncMock()
@@ -410,6 +429,7 @@ class TestDailyLeadershipSummary:
         assert "Changed: **1**" in msg
         assert "First-time verifications: **1**" in msg
         assert "Rechecks: **1**" in msg
+        assert "Auto-checks: **3**" in msg
         assert "Admin-triggered: **1**" in msg
 
     @pytest.mark.asyncio

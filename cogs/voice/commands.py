@@ -14,6 +14,8 @@ from discord.ext import commands
 
 from helpers.decorators import require_permission_level
 from helpers.permissions_helper import PermissionLevel
+from helpers.voice_restrictions import mute_member, remove_restrictions
+from helpers.voice_utils import get_user_channel
 from utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -133,7 +135,7 @@ class VoiceCommands(commands.GroupCog, name="voice"):
     )
     async def claim_channel(self, interaction: discord.Interaction) -> None:
         """Claim ownership of voice channel if current owner is absent."""
-        from helpers.discord_reply import send_user_error, send_user_success
+        from helpers.discord_reply import respond, send_user_error
         from helpers.error_messages import format_user_error
 
         try:
@@ -149,9 +151,19 @@ class VoiceCommands(commands.GroupCog, name="voice"):
             if result.success:
                 # Format success message
                 message = (
-                    f"✅ **Channel claimed**\nYou now own {result.channel_mention}."
+                    f"✅ **Channel claimed**\nYou now own {result.channel_mention}.\n\n"
+                    "It still has the previous owner's settings. "
+                    "What would you like to do with them?"
                 )
-                await send_user_success(interaction, message)
+                # Late import: views depends on the voice service
+                from helpers.views import ClaimSettingsView
+
+                view = ClaimSettingsView(
+                    self.bot,
+                    result.channel_id,
+                    (result.metadata or {}).get("saved_settings", {}),
+                )
+                await respond(interaction, message, view=view)
             else:
                 # Format error with metadata if available
                 kwargs = result.metadata or {}
@@ -214,6 +226,144 @@ class VoiceCommands(commands.GroupCog, name="voice"):
             with contextlib.suppress(Exception):
                 await send_user_error(interaction, format_user_error("UNKNOWN"))
 
+    async def _get_owned_channel(
+        self, interaction: discord.Interaction
+    ) -> tuple[discord.VoiceChannel, int] | None:
+        """Return the caller's voice channel and its JTC channel ID, if any."""
+        channel = await get_user_channel(
+            self.bot, interaction.user, interaction.guild_id
+        )
+        if channel is None:
+            return None
+        jtc_channel_id = await self.voice_service.get_jtc_for_owned_channel(
+            channel.id, interaction.user.id
+        )
+        if jtc_channel_id is None:
+            return None
+        return channel, jtc_channel_id
+
+    @app_commands.command(
+        name="mute", description="Mute a user in your voice channel right away"
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(user="Who should be muted in your channel?")
+    async def mute_user(
+        self, interaction: discord.Interaction, user: discord.Member
+    ) -> None:
+        """Mute a member in the caller's voice channel without them rejoining."""
+        from helpers.discord_reply import send_user_error, send_user_success
+        from helpers.error_messages import format_user_error, format_user_success
+
+        try:
+            await interaction.response.defer(ephemeral=True)
+
+            owned = await self._get_owned_channel(interaction)
+            if owned is None:
+                await send_user_error(interaction, format_user_error("NO_CHANNEL"))
+                return
+            channel, _ = owned
+
+            # Administrators bypass channel permissions, so a mute can't hold.
+            if (
+                user.id == interaction.user.id
+                or user == channel.guild.me
+                or user.guild_permissions.administrator
+            ):
+                await send_user_error(interaction, format_user_error("CANNOT_MUTE"))
+                return
+
+            muted_now = await mute_member(channel, user)
+            await send_user_success(
+                interaction,
+                format_user_success(
+                    "MUTED" if muted_now else "MUTED_ON_JOIN",
+                    user_mention=user.mention,
+                    channel_mention=channel.mention,
+                ),
+            )
+
+        except discord.Forbidden:
+            await send_user_error(interaction, format_user_error("BOT_PERMISSION"))
+        except Exception:
+            logger.exception(
+                "Error in mute_user command (guild=%s user=%s)",
+                interaction.guild_id,
+                interaction.user.id,
+            )
+            with contextlib.suppress(Exception):
+                await send_user_error(interaction, format_user_error("UNKNOWN"))
+
+    @app_commands.command(
+        name="remove",
+        description="Clear a permit, reject or mute from your voice channel",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(
+        user="User to clear restrictions for", role="Role to clear restrictions for"
+    )
+    async def remove_restriction(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+        role: discord.Role | None = None,
+    ) -> None:
+        """Clear restrictions for a user and/or role without permitting them."""
+        from helpers.discord_reply import send_user_error, send_user_success
+        from helpers.error_messages import format_user_error, format_user_success
+
+        try:
+            await interaction.response.defer(ephemeral=True)
+
+            owned = await self._get_owned_channel(interaction)
+            if owned is None:
+                await send_user_error(interaction, format_user_error("NO_CHANNEL"))
+                return
+            channel, jtc_channel_id = owned
+
+            # The bot and @everyone entries keep the channel working; @everyone
+            # is controlled by Lock/Unlock.
+            protected = (channel.guild.me, channel.guild.default_role)
+            targets = [t for t in (user, role) if t is not None and t not in protected]
+            if not targets:
+                await send_user_error(interaction, format_user_error("NO_TARGET"))
+                return
+
+            removed = [
+                target.mention
+                for target in targets
+                if await remove_restrictions(
+                    channel,
+                    target,
+                    interaction.user.id,
+                    channel.guild.id,
+                    jtc_channel_id,
+                )
+            ]
+            if not removed:
+                await send_user_error(
+                    interaction, format_user_error("NOTHING_TO_REMOVE")
+                )
+                return
+            await send_user_success(
+                interaction,
+                format_user_success(
+                    "RESTRICTION_REMOVED",
+                    user_mention=" and ".join(removed),
+                    channel_mention=channel.mention,
+                ),
+            )
+
+        except discord.Forbidden:
+            await send_user_error(interaction, format_user_error("BOT_PERMISSION"))
+        except Exception:
+            logger.exception(
+                "Error in remove_restriction command (guild=%s user=%s)",
+                interaction.guild_id,
+                interaction.user.id,
+            )
+            with contextlib.suppress(Exception):
+                await send_user_error(interaction, format_user_error("UNKNOWN"))
+
     @app_commands.command(name="help", description="Show help for voice commands")
     async def voice_help(self, interaction: discord.Interaction) -> None:
         """Show help information for voice commands."""
@@ -238,6 +388,18 @@ class VoiceCommands(commands.GroupCog, name="voice"):
         embed.add_field(
             name="/voice transfer <user>",
             value="Transfer ownership of your voice channel to another user",
+            inline=False,
+        )
+
+        embed.add_field(
+            name="/voice mute <user>",
+            value="Mute a user in your voice channel right away",
+            inline=False,
+        )
+
+        embed.add_field(
+            name="/voice remove [user] [role]",
+            value="Clear a permit, reject or mute without permitting anyone",
             inline=False,
         )
 

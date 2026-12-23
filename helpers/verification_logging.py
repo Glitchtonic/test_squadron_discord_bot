@@ -123,15 +123,16 @@ def _track_daily_activity(
         InitiatorKind.ADMIN,
         "Admin",
     )
-    is_recheck = event in (EventType.RECHECK, EventType.AUTO_CHECK)
 
     if event == EventType.VERIFICATION and kind in (InitiatorKind.USER, "User"):
         tracker.record_first_time_manual(guild_id)
     else:
         if is_admin:
             tracker.record_admin(guild_id)
-        if is_recheck:
+        if event == EventType.RECHECK:
             tracker.record_recheck(guild_id)
+        elif event == EventType.AUTO_CHECK:
+            tracker.record_auto(guild_id)
 
 
 async def log_guild_sync(

@@ -8,6 +8,7 @@ messages, applying permission changes, and updating channel settings.
 """
 
 import contextlib
+from collections.abc import Sequence
 
 import discord  # type: ignore[import-not-found]
 from discord import Interaction, SelectOption  # type: ignore[import-not-found]
@@ -20,6 +21,7 @@ from discord.ui import (  # type: ignore[import-not-found]
 
 from helpers.discord_api import edit_channel, send_message
 from helpers.embeds import create_cooldown_embed, create_token_embed
+from helpers.error_messages import format_user_error
 from helpers.modals import (
     HandleModal,
     LimitModal,
@@ -33,6 +35,8 @@ from helpers.permissions_helper import (
 from helpers.rate_limiter import check_rate_limit, log_attempt
 from helpers.role_select_utils import load_selectable_roles, refresh_role_select
 from helpers.token_manager import generate_token, token_store
+from helpers.voice_repo import SavedVoiceSettings
+from helpers.voice_restrictions import remove_restrictions
 from helpers.voice_settings import fetch_channel_settings
 from helpers.voice_utils import (
     apply_voice_feature_toggle,
@@ -65,6 +69,55 @@ async def _get_guild_and_jtc_for_user_channel(
             (user.id, guild_id, channel.id),
         )
     return guild_id, jtc_channel_id
+
+
+async def _remove_restrictions_and_reply(
+    interaction: Interaction,
+    channel: discord.VoiceChannel,
+    targets: Sequence[discord.Member | discord.User | discord.Role],
+    guild_id: int | None,
+    jtc_channel_id: int | None,
+) -> None:
+    """Clear restrictions for the selected targets and tell the owner the result."""
+    # Reconnecting a muted member takes several API calls, so acknowledge first.
+    await interaction.response.edit_message(content="Working on it...", view=None)
+
+    if guild_id is None or jtc_channel_id is None:
+        await interaction.edit_original_response(content="You don't own a channel.")
+        return
+
+    cleared: list[str] = []
+    unchanged: list[str] = []
+    failed: list[str] = []
+    for target in targets:
+        if not isinstance(target, (discord.Member, discord.Role)):
+            failed.append(target.mention)
+            continue
+        try:
+            removed = await remove_restrictions(
+                channel, target, interaction.user.id, guild_id, jtc_channel_id
+            )
+        except discord.HTTPException as e:
+            logger.warning(
+                "Could not clear restrictions for %s in channel %s: %s",
+                target.id,
+                channel.id,
+                e,
+            )
+            failed.append(target.mention)
+            continue
+        (cleared if removed else unchanged).append(target.mention)
+
+    lines = []
+    if cleared:
+        lines.append(f"✅ Restrictions removed: {', '.join(cleared)}")
+    if unchanged:
+        lines.append(f"Nothing to remove: {', '.join(unchanged)}")
+    if failed:
+        lines.append(f"❌ Could not update: {', '.join(failed)}")
+    await interaction.edit_original_response(
+        content="\n".join(lines) or "No selectable roles available."
+    )
 
 
 # Custom select for roles with optional filtering based on allowed role IDs.
@@ -388,6 +441,12 @@ class ChannelSettingsView(View):
                     description="Enable/disable soundboard",
                     emoji="🔊",
                 ),
+                SelectOption(
+                    label="Remove Restriction",
+                    value="remove",
+                    description="Clear a permit, reject or mute",
+                    emoji="🧹",
+                ),
             ],
         )
         self.channel_permissions_select_2.callback = self.channel_permissions_callback
@@ -560,6 +619,14 @@ class ChannelSettingsView(View):
                 view=view,
                 ephemeral=True,
             )
+        elif selected == "remove":
+            view = TargetTypeSelectView(self.bot, action="remove")
+            await send_message(
+                interaction,
+                "Choose whose permit, reject or mute you want to clear:",
+                view=view,
+                ephemeral=True,
+            )
         elif selected in ["lock", "unlock"]:
             lock = selected == "lock"
             permission_change = {
@@ -612,6 +679,79 @@ class ChannelSettingsView(View):
         if interaction.message:
             with contextlib.suppress(discord.errors.NotFound):
                 await interaction.message.edit(view=self)
+
+
+class ClaimSettingsView(View):
+    """
+    Lets a member choose what happens to a channel's settings after claiming it.
+    """
+
+    def __init__(
+        self, bot, channel_id: int, saved_settings: SavedVoiceSettings
+    ) -> None:
+        # Temporary helper view -> finite timeout
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.channel_id = channel_id
+        self.saved_settings = saved_settings
+
+        keep_button = Button(label="Keep as is", style=discord.ButtonStyle.primary)
+        keep_button.callback = self.keep_callback
+        self.add_item(keep_button)
+
+        if saved_settings:
+            saved_button = Button(
+                label="Use my saved settings", style=discord.ButtonStyle.secondary
+            )
+            saved_button.callback = self.use_saved_callback
+            self.add_item(saved_button)
+
+        reset_button = Button(
+            label="Reset to defaults", style=discord.ButtonStyle.danger
+        )
+        reset_button.callback = self.reset_callback
+        self.add_item(reset_button)
+
+    async def keep_callback(self, interaction: Interaction) -> None:
+        """Leave the previous owner's settings in place."""
+        self.stop()
+        await interaction.response.edit_message(
+            content="✅ Channel settings left as they are.", view=None
+        )
+
+    async def use_saved_callback(self, interaction: Interaction) -> None:
+        """Apply the settings the member had saved before claiming."""
+        await self._replace_settings(
+            interaction,
+            self.saved_settings,
+            "✅ Your saved settings are now on this channel.",
+        )
+
+    async def reset_callback(self, interaction: Interaction) -> None:
+        """Clear all settings from the channel."""
+        await self._replace_settings(
+            interaction, {}, "✅ Channel settings reset to defaults."
+        )
+
+    async def _replace_settings(
+        self,
+        interaction: Interaction,
+        settings: SavedVoiceSettings,
+        success_message: str,
+    ) -> None:
+        self.stop()
+        # Remove the buttons first so a second click can't start another change.
+        await interaction.response.edit_message(
+            content="Updating your channel...", view=None
+        )
+        result = await self.bot.services.voice.replace_claimed_channel_settings(
+            self.channel_id, interaction.user, settings
+        )
+        await interaction.edit_original_response(
+            content=success_message
+            if result.success
+            else format_user_error(result.error or "UNKNOWN")
+        )
 
 
 class KickUserSelectView(View):
@@ -1054,7 +1194,7 @@ class FeatureRoleSelectView(View):
 
 class TargetTypeSelectView(View):
     """
-    View to select the target type for permit/reject actions.
+    View to select the target type for permit/reject/remove actions.
 
     Only offers 'User' and 'Role' options.
     """
@@ -1122,7 +1262,7 @@ class TargetTypeSelectView(View):
 
 class SelectUserView(View):
     """
-    View for selecting multiple users to apply permit/reject actions.
+    View for selecting multiple users to apply permit/reject/remove actions.
     """
 
     def __init__(self, bot, action: str) -> None:
@@ -1161,6 +1301,15 @@ class SelectUserView(View):
         guild_id, jtc_channel_id = await _get_guild_and_jtc_for_user_channel(
             interaction.user, channel
         )
+        if self.action == "remove":
+            await _remove_restrictions_and_reply(
+                interaction,
+                channel,
+                self.user_select.values,
+                guild_id,
+                jtc_channel_id,
+            )
+            return
         for user in self.user_select.values:
             targets.append({"type": "user", "id": user.id})
             await store_permit_reject_in_db(
@@ -1185,7 +1334,7 @@ class SelectUserView(View):
 
 class SelectRoleView(View):
     """
-    View for selecting multiple roles to apply permit/reject actions.
+    View for selecting multiple roles to apply permit/reject/remove actions.
     """
 
     def __init__(self, bot, action: str) -> None:
@@ -1235,6 +1384,16 @@ class SelectRoleView(View):
         guild_id, jtc_channel_id = await _get_guild_and_jtc_for_user_channel(
             interaction.user, channel
         )
+        if self.action == "remove":
+            roles = [
+                role
+                for value in self.role_select.values
+                if value.isdigit() and (role := channel.guild.get_role(int(value)))
+            ]
+            await _remove_restrictions_and_reply(
+                interaction, channel, roles, guild_id, jtc_channel_id
+            )
+            return
         for role_id_str in self.role_select.values:
             try:
                 role_id = int(role_id_str)

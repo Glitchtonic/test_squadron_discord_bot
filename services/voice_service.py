@@ -12,10 +12,18 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import discord  # type: ignore[import-not-found]
 
-from helpers.discord_api import delete_channel
+from helpers.discord_api import delete_channel, edit_channel
 from helpers.embeds import EmbedColors
 from helpers.task_queue import enqueue_task
-from helpers.voice_permissions import enforce_permission_changes
+from helpers.voice_permissions import (
+    enforce_permission_changes,
+    rebuild_channel_permissions,
+)
+from helpers.voice_repo import (
+    SavedVoiceSettings,
+    replace_user_voice_settings,
+    snapshot_user_voice_settings,
+)
 from helpers.voice_settings import get_voice_settings_snapshots
 from services.db.database import Database
 from services.db.repository import BaseRepository
@@ -1961,6 +1969,56 @@ class VoiceService(BaseService):
         except Exception as e:
             self.logger.exception("Error handling join-to-create", exc_info=e)
 
+    def _build_creation_overwrites(
+        self,
+        jtc_channel: discord.VoiceChannel,
+        category: discord.CategoryChannel,
+        bot_member: discord.Member,
+        member: discord.Member,
+    ) -> dict[
+        discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
+    ]:
+        """Build the overwrites a new channel for *member* starts with."""
+        bot_category_perms = category.permissions_for(bot_member)
+        bot_role_ids = {r.id for r in bot_member.roles if not r.is_default()}
+        jtc_overwrites: dict[
+            discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
+        ] = {}
+        for target, overwrite in jtc_channel.overwrites.items():
+            # Skip the bot's own roles (excluding @everyone) to prevent
+            # Forbidden errors — Discord rejects overwrites on a bot's
+            # own managed/integration role.
+            if isinstance(target, discord.Role) and target.id in bot_role_ids:
+                if self.debug_logging_enabled:
+                    self.logger.debug(
+                        "Skipping JTC overwrite for bot's own role '%s'",
+                        target.name,
+                    )
+                continue
+            # Filter out permission values the bot cannot grant
+            sanitized = self._sanitize_overwrite(overwrite, bot_category_perms)
+            jtc_overwrites[target] = sanitized
+
+        # Ensure the bot always has the documented critical creation
+        # permissions on the new channel before Discord applies JTC denies.
+        bot_creation_overwrite = jtc_overwrites.get(
+            bot_member, discord.PermissionOverwrite()
+        )
+        bot_creation_overwrite.update(**self.BOT_CREATION_OVERWRITE_PERMISSIONS)
+        jtc_overwrites[bot_member] = self._sanitize_overwrite(
+            bot_creation_overwrite, bot_category_perms
+        )
+
+        # Ensure the channel owner can always connect
+        owner_creation_overwrite = jtc_overwrites.get(
+            member, discord.PermissionOverwrite()
+        )
+        owner_creation_overwrite.update(**self.OWNER_CREATION_OVERWRITE_PERMISSIONS)
+        jtc_overwrites[member] = self._sanitize_overwrite(
+            owner_creation_overwrite, bot_category_perms
+        )
+        return jtc_overwrites
+
     async def _create_user_channel(
         self,
         guild: discord.Guild,
@@ -2054,47 +2112,8 @@ class VoiceService(BaseService):
             #    role (Discord rejects this with 403 Forbidden).
             # 2. Overwrites cannot grant permissions the bot itself lacks
             #    in the guild/category (permission value check).
-            bot_category_perms = category.permissions_for(bot_member)
-            bot_role_ids = {r.id for r in bot_member.roles if not r.is_default()}
-            jtc_overwrites: dict[
-                discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
-            ] = {}
-            for target, overwrite in jtc_channel.overwrites.items():
-                # Skip the bot's own roles (excluding @everyone) to prevent
-                # Forbidden errors — Discord rejects overwrites on a bot's
-                # own managed/integration role.
-                if isinstance(target, discord.Role) and target.id in bot_role_ids:
-                    if self.debug_logging_enabled:
-                        self.logger.debug(
-                            "Skipping JTC overwrite for bot's own role '%s'",
-                            target.name,
-                        )
-                    continue
-                # Filter out permission values the bot cannot grant
-                sanitized = self._sanitize_overwrite(overwrite, bot_category_perms)
-                jtc_overwrites[target] = sanitized
-
-            # Ensure the bot always has the documented critical creation
-            # permissions on the new channel before Discord applies JTC denies.
-            bot_creation_overwrite = jtc_overwrites.get(
-                bot_member, discord.PermissionOverwrite()
-            )
-            bot_creation_overwrite.update(
-                **self.BOT_CREATION_OVERWRITE_PERMISSIONS
-            )
-            jtc_overwrites[bot_member] = self._sanitize_overwrite(
-                bot_creation_overwrite, bot_category_perms
-            )
-
-            # Ensure the channel owner can always connect
-            owner_creation_overwrite = jtc_overwrites.get(
-                member, discord.PermissionOverwrite()
-            )
-            owner_creation_overwrite.update(
-                **self.OWNER_CREATION_OVERWRITE_PERMISSIONS
-            )
-            jtc_overwrites[member] = self._sanitize_overwrite(
-                owner_creation_overwrite, bot_category_perms
+            jtc_overwrites = self._build_creation_overwrites(
+                jtc_channel, category, bot_member, member
             )
 
             if self.debug_logging_enabled:
@@ -3282,16 +3301,97 @@ class VoiceService(BaseService):
                         error="OWNER_PRESENT",
                     )
 
-            return await self._perform_ownership_transfer(
+            # The transfer overwrites the claimer's saved settings with the
+            # previous owner's, so read them first for the post-claim prompt.
+            saved_settings = await snapshot_user_voice_settings(
+                guild_id, jtc_channel_id, user_id
+            )
+
+            result = await self._perform_ownership_transfer(
                 channel=channel,
                 new_owner_id=user_id,
                 previous_owner_id=effective_previous_owner,
                 guild_id=guild_id,
                 jtc_channel_id=jtc_channel_id,
             )
+            if not result.success:
+                return result
+            return result._replace(metadata={"saved_settings": saved_settings})
 
         except Exception as e:
             self.logger.exception("Error claiming voice channel", exc_info=e)
+            return VoiceChannelResult(success=False, error="UNKNOWN")
+
+    async def replace_claimed_channel_settings(
+        self,
+        channel_id: int,
+        owner: discord.Member,
+        settings: SavedVoiceSettings,
+    ) -> VoiceChannelResult:
+        """
+        Swap a claimed channel's inherited settings for other ones.
+
+        Args:
+            channel_id: The claimed voice channel's ID
+            owner: The member who claimed it
+            settings: Settings to save and apply; empty resets to defaults
+
+        Returns:
+            VoiceChannelResult with success status and error code
+        """
+        try:
+            guild = owner.guild
+            channel = guild.get_channel(channel_id)
+            jtc_channel_id = await self.get_jtc_for_owned_channel(channel_id, owner.id)
+            if channel is None or jtc_channel_id is None:
+                return VoiceChannelResult(success=False, error="NOT_OWNER")
+
+            await replace_user_voice_settings(
+                guild.id, jtc_channel_id, owner.id, settings
+            )
+
+            jtc_channel = guild.get_channel(jtc_channel_id)
+            base_overwrites: dict[
+                discord.Role | discord.Member | discord.Object,
+                discord.PermissionOverwrite,
+            ]
+            if isinstance(jtc_channel, discord.VoiceChannel) and channel.category:
+                base_overwrites = self._build_creation_overwrites(
+                    jtc_channel, channel.category, guild.me, owner
+                )
+                default_limit = jtc_channel.user_limit
+            else:
+                # The Join-to-Create channel is gone; keep the channel usable.
+                base_overwrites = {
+                    guild.me: discord.PermissionOverwrite(
+                        **self.BOT_CREATION_OVERWRITE_PERMISSIONS
+                    ),
+                    owner: discord.PermissionOverwrite(
+                        **self.OWNER_CREATION_OVERWRITE_PERMISSIONS
+                    ),
+                }
+                default_limit = 0
+            await rebuild_channel_permissions(
+                channel, base_overwrites, owner.id, jtc_channel_id
+            )
+
+            saved = (settings.get("channel_settings") or [{}])[0]
+            name = saved.get("channel_name") or f"{owner.display_name}'s Channel"
+            limit = saved.get("user_limit")
+            # Queued, because Discord can hold back channel renames for minutes.
+            await edit_channel(
+                channel,
+                name=name,
+                user_limit=default_limit if limit is None else limit,
+            )
+            return VoiceChannelResult(
+                success=True, channel_id=channel.id, channel_mention=channel.mention
+            )
+
+        except discord.Forbidden:
+            return VoiceChannelResult(success=False, error="BOT_PERMISSION")
+        except Exception as e:
+            self.logger.exception("Error replacing claimed settings", exc_info=e)
             return VoiceChannelResult(success=False, error="UNKNOWN")
 
     async def transfer_voice_channel_ownership(

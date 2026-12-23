@@ -45,7 +45,7 @@ Welcome to the **TEST Squadron Discord Bot** repository. This bot helps manage u
 - **`config/`**: Configuration management
   - **`config_loader.py`**: Handles loading and providing access to configuration data
   - **`config.yaml`**: Runtime settings (rate limits, voice settings, RSI config)
-- **`requirements.txt`**: Lists the dependencies required for the project
+- **`requirements.txt`**: The single list of bot dependencies (`pyproject.toml` reads it)
 - **`SETUP.md`**: Production deployment guide
 - **`VS_CODE_SETUP.md`**: Local development setup guide
 
@@ -65,6 +65,7 @@ The bot requires specific Discord permissions to function properly. **Do not gra
 - **Manage Channels** - Create/delete voice channels and manage categories
 - **Connect** - Connect to voice channels
 - **Move Members** - Move users between voice channels
+- **Speak** - Needed for `/voice mute` (a bot can only change permissions it has itself)
 - **Change Nickname** - Update user nicknames during verification
 - **Manage Nicknames** - Update other users' nicknames
 
@@ -157,8 +158,10 @@ All fields are clickable and presented side-by-side for clarity.
 | Command | Description | Available To | Usage |
 |---------|-------------|--------------|-------|
 | `/voice list` | List all custom permissions and settings in your voice channel | Voice channel owners | `/voice list` |
-| `/voice claim` | Claim ownership of a voice channel if the original owner left | All users | `/voice claim` |
+| `/voice claim` | Claim ownership of a voice channel if the original owner left, then keep, replace or reset its settings | All users | `/voice claim` |
 | `/voice transfer` | Transfer ownership of your voice channel to another user | Voice channel owners | `/voice transfer user:@username` |
+| `/voice mute` | Mute a user in your voice channel without them rejoining | Voice channel owners | `/voice mute user:@username` |
+| `/voice remove` | Clear a permit, reject or mute without permitting anyone | Voice channel owners | `/voice remove user:@username` |
 | `/voice help` | Show help information for voice commands | All users | `/voice help` |
 | `/voice owner` | List all voice channels managed by the bot and their owners | Any member | `/voice owner` |
 

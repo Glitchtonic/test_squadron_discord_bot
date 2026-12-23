@@ -857,8 +857,9 @@ class BulkAnnouncer(commands.Cog):
     async def _post_daily_leadership_summary(self) -> None:
         """Post a once-daily summary to each guild's leadership channel.
 
-        Includes total checked, changed, first-time manual, recheck, and
-        admin-triggered counts.  Counters are always reset after the
+        Includes total checked, changed, first-time manual, recheck,
+        auto-check, and admin-triggered counts.  Checked and Changed
+        include auto-checks; Rechecks does not.  Counters are always reset after the
         snapshot regardless of send outcome (reset-on-flush policy).
         """
         tracker = DailyActivityTracker.get()
@@ -873,6 +874,7 @@ class BulkAnnouncer(commands.Cog):
             changed = totals.get("changed", 0)
             first_time = totals.get("first_time_manual", 0)
             recheck = totals.get("recheck", 0)
+            auto = totals.get("auto", 0)
             admin = totals.get("admin", 0)
 
             if checked == 0:
@@ -892,6 +894,7 @@ class BulkAnnouncer(commands.Cog):
                 f"• Changed: **{changed}**",
                 f"• First-time verifications: **{first_time}**",
                 f"• Rechecks: **{recheck}**",
+                f"• Auto-checks: **{auto}**",
                 f"• Admin-triggered: **{admin}**",
             ]
             content = "\n".join(lines)
