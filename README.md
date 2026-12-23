@@ -45,7 +45,7 @@ Welcome to the **TEST Squadron Discord Bot** repository. This bot helps manage u
 - **`config/`**: Configuration management
   - **`config_loader.py`**: Handles loading and providing access to configuration data
   - **`config.yaml`**: Runtime settings (rate limits, voice settings, RSI config)
-- **`requirements.txt`**: Lists the dependencies required for the project
+- **`requirements.txt`**: The single list of bot dependencies (`pyproject.toml` reads it)
 - **`SETUP.md`**: Production deployment guide
 - **`VS_CODE_SETUP.md`**: Local development setup guide
 
