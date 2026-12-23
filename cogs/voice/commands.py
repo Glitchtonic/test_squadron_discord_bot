@@ -135,7 +135,7 @@ class VoiceCommands(commands.GroupCog, name="voice"):
     )
     async def claim_channel(self, interaction: discord.Interaction) -> None:
         """Claim ownership of voice channel if current owner is absent."""
-        from helpers.discord_reply import send_user_error, send_user_success
+        from helpers.discord_reply import respond, send_user_error
         from helpers.error_messages import format_user_error
 
         try:
@@ -151,9 +151,19 @@ class VoiceCommands(commands.GroupCog, name="voice"):
             if result.success:
                 # Format success message
                 message = (
-                    f"✅ **Channel claimed**\nYou now own {result.channel_mention}."
+                    f"✅ **Channel claimed**\nYou now own {result.channel_mention}.\n\n"
+                    "It still has the previous owner's settings. "
+                    "What would you like to do with them?"
                 )
-                await send_user_success(interaction, message)
+                # Late import: views depends on the voice service
+                from helpers.views import ClaimSettingsView
+
+                view = ClaimSettingsView(
+                    self.bot,
+                    result.channel_id,
+                    (result.metadata or {}).get("saved_settings", {}),
+                )
+                await respond(interaction, message, view=view)
             else:
                 # Format error with metadata if available
                 kwargs = result.metadata or {}

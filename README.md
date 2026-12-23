@@ -158,7 +158,7 @@ All fields are clickable and presented side-by-side for clarity.
 | Command | Description | Available To | Usage |
 |---------|-------------|--------------|-------|
 | `/voice list` | List all custom permissions and settings in your voice channel | Voice channel owners | `/voice list` |
-| `/voice claim` | Claim ownership of a voice channel if the original owner left | All users | `/voice claim` |
+| `/voice claim` | Claim ownership of a voice channel if the original owner left, then keep, replace or reset its settings | All users | `/voice claim` |
 | `/voice transfer` | Transfer ownership of your voice channel to another user | Voice channel owners | `/voice transfer user:@username` |
 | `/voice mute` | Mute a user in your voice channel without them rejoining | Voice channel owners | `/voice mute user:@username` |
 | `/voice remove` | Clear a permit, reject or mute without permitting anyone | Voice channel owners | `/voice remove user:@username` |

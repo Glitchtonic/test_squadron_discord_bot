@@ -21,6 +21,7 @@ from discord.ui import (  # type: ignore[import-not-found]
 
 from helpers.discord_api import edit_channel, send_message
 from helpers.embeds import create_cooldown_embed, create_token_embed
+from helpers.error_messages import format_user_error
 from helpers.modals import (
     HandleModal,
     LimitModal,
@@ -34,6 +35,7 @@ from helpers.permissions_helper import (
 from helpers.rate_limiter import check_rate_limit, log_attempt
 from helpers.role_select_utils import load_selectable_roles, refresh_role_select
 from helpers.token_manager import generate_token, token_store
+from helpers.voice_repo import SavedVoiceSettings
 from helpers.voice_restrictions import remove_restrictions
 from helpers.voice_settings import fetch_channel_settings
 from helpers.voice_utils import (
@@ -677,6 +679,79 @@ class ChannelSettingsView(View):
         if interaction.message:
             with contextlib.suppress(discord.errors.NotFound):
                 await interaction.message.edit(view=self)
+
+
+class ClaimSettingsView(View):
+    """
+    Lets a member choose what happens to a channel's settings after claiming it.
+    """
+
+    def __init__(
+        self, bot, channel_id: int, saved_settings: SavedVoiceSettings
+    ) -> None:
+        # Temporary helper view -> finite timeout
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.channel_id = channel_id
+        self.saved_settings = saved_settings
+
+        keep_button = Button(label="Keep as is", style=discord.ButtonStyle.primary)
+        keep_button.callback = self.keep_callback
+        self.add_item(keep_button)
+
+        if saved_settings:
+            saved_button = Button(
+                label="Use my saved settings", style=discord.ButtonStyle.secondary
+            )
+            saved_button.callback = self.use_saved_callback
+            self.add_item(saved_button)
+
+        reset_button = Button(
+            label="Reset to defaults", style=discord.ButtonStyle.danger
+        )
+        reset_button.callback = self.reset_callback
+        self.add_item(reset_button)
+
+    async def keep_callback(self, interaction: Interaction) -> None:
+        """Leave the previous owner's settings in place."""
+        self.stop()
+        await interaction.response.edit_message(
+            content="✅ Channel settings left as they are.", view=None
+        )
+
+    async def use_saved_callback(self, interaction: Interaction) -> None:
+        """Apply the settings the member had saved before claiming."""
+        await self._replace_settings(
+            interaction,
+            self.saved_settings,
+            "✅ Your saved settings are now on this channel.",
+        )
+
+    async def reset_callback(self, interaction: Interaction) -> None:
+        """Clear all settings from the channel."""
+        await self._replace_settings(
+            interaction, {}, "✅ Channel settings reset to defaults."
+        )
+
+    async def _replace_settings(
+        self,
+        interaction: Interaction,
+        settings: SavedVoiceSettings,
+        success_message: str,
+    ) -> None:
+        self.stop()
+        # Remove the buttons first so a second click can't start another change.
+        await interaction.response.edit_message(
+            content="Updating your channel...", view=None
+        )
+        result = await self.bot.services.voice.replace_claimed_channel_settings(
+            self.channel_id, interaction.user, settings
+        )
+        await interaction.edit_original_response(
+            content=success_message
+            if result.success
+            else format_user_error(result.error or "UNKNOWN")
+        )
 
 
 class KickUserSelectView(View):

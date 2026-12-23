@@ -227,46 +227,14 @@ async def enforce_permission_changes(
         await _apply_lock_setting(overwrites, guild, user_id, guild_id, jtc_channel_id)
 
         # --- Push to Discord in one call ---
-        blocked_roles = _get_hierarchy_blocking_roles(
-            overwrites,
-            bot_member,
-            default_role,
-        )
-
-        if blocked_roles:
-            # Higher-role overwrites exist.  Using channel.edit(overwrites=...)
-            # would strip them.  Apply only changed targets individually.
-            logger.debug(
-                "Using per-target set_permissions for channel %s "
-                "(hierarchy-blocked roles: %s)",
+        try:
+            await _push_overwrites(channel, overwrites, bot_member, default_role)
+        except discord.Forbidden:
+            logger.warning(
+                "Skipping permission update for channel %s due to missing permissions",
                 channel.id,
-                ", ".join(blocked_roles),
             )
-            for target, overwrite in overwrites.items():
-                # Skip targets whose overwrites haven't changed from what's
-                # already on the channel to avoid unnecessary API calls.
-                existing = channel.overwrites.get(target)
-                if existing == overwrite:
-                    continue
-                if not isinstance(target, (discord.Member, discord.Role)):
-                    continue
-                try:
-                    await channel.set_permissions(target, overwrite=overwrite)
-                except discord.Forbidden:
-                    logger.warning(
-                        "Cannot set permissions for %s on channel %s",
-                        getattr(target, "name", target),
-                        channel.id,
-                    )
-        else:
-            try:
-                await channel.edit(overwrites=overwrites)
-            except discord.Forbidden:
-                logger.warning(
-                    "Skipping permission update for channel %s due to missing permissions",
-                    channel.id,
-                )
-                return
+            return
 
         logger.debug("Enforced all permissions for channel %s", channel.id)
 
@@ -275,6 +243,85 @@ async def enforce_permission_changes(
             "Error enforcing permission changes for channel %s",
             channel.id,
         )
+
+
+async def rebuild_channel_permissions(
+    channel: discord.VoiceChannel,
+    base_overwrites: dict[
+        discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
+    ],
+    user_id: int,
+    jtc_channel_id: int,
+) -> None:
+    """
+    Replace a channel's permissions with a base plus the owner's saved settings.
+
+    Unlike enforce_permission_changes, which adds to what is already on the
+    channel, this drops anything that is in neither the base nor the database.
+
+    Args:
+        channel: The voice channel to update
+        base_overwrites: What the channel would be created with for this owner
+        user_id: The owner's user ID
+        jtc_channel_id: The join-to-create channel ID
+
+    Raises:
+        discord.HTTPException: If Discord rejects the change
+    """
+    guild = channel.guild
+    overwrites = dict(base_overwrites)
+    default_overwrite = overwrites.get(
+        guild.default_role, discord.PermissionOverwrite()
+    )
+    default_overwrite.update(connect=True, use_voice_activation=True)
+    overwrites[guild.default_role] = default_overwrite
+
+    scope = (guild, user_id, guild.id, jtc_channel_id)
+    await _apply_permit_reject_settings(overwrites, *scope)
+    await _apply_voice_feature_settings(overwrites, *scope)
+    await _apply_lock_setting(overwrites, *scope)
+
+    await _push_overwrites(channel, overwrites, guild.me, guild.default_role)
+
+
+async def _push_overwrites(
+    channel: discord.VoiceChannel,
+    overwrites: dict,
+    bot_member: discord.Member,
+    default_role: discord.Role,
+) -> None:
+    """Make a channel's overwrites match the given dict, in one call if possible."""
+    blocked_roles = _get_hierarchy_blocking_roles(overwrites, bot_member, default_role)
+
+    if not blocked_roles:
+        await channel.edit(overwrites=overwrites)
+        return
+
+    # Higher-role overwrites exist.  Using channel.edit(overwrites=...)
+    # would strip them.  Apply only changed targets individually.
+    logger.debug(
+        "Using per-target set_permissions for channel %s (hierarchy-blocked roles: %s)",
+        channel.id,
+        ", ".join(blocked_roles),
+    )
+    existing = dict(channel.overwrites)
+    changes: dict = {
+        target: overwrite
+        for target, overwrite in overwrites.items()
+        if existing.get(target) != overwrite
+    }
+    changes.update({target: None for target in existing if target not in overwrites})
+    for target, overwrite in changes.items():
+        if not isinstance(target, (discord.Member, discord.Role)):
+            continue
+        try:
+            await channel.set_permissions(target, overwrite=overwrite)
+        except discord.Forbidden:
+            logger.warning(
+                "Cannot set permissions for %s on channel %s",
+                getattr(target, "name", target),
+                channel.id,
+            )
 
 
 async def _apply_permit_reject_settings(
