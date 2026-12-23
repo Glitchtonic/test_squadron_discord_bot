@@ -356,7 +356,8 @@ async def _apply_voice_feature_settings(
                 overwrite = overwrites.get(target, discord.PermissionOverwrite())
 
                 # Apply the feature setting
-                value = not enabled if inverted else enabled
+                # SQLite returns 0/1, which PermissionOverwrite silently ignores.
+                value = not enabled if inverted else bool(enabled)
                 setattr(overwrite, overwrite_property, value)
 
                 overwrites[target] = overwrite
